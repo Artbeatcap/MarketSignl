@@ -1,0 +1,30 @@
+[
+  {"slug":"mike-jones-investing","type":"youtube_channel","channel_id":"UCNeBCizpA1NbX7A9_ia6jYg"},
+  {"slug":"42macro","type":"youtube_channel","channel_id":"UCu0L0QCubkYD3Cd9jSdxTNQ"},
+  {"slug":"market-mondays","type":"podcast_rss","url":"https://feeds.redcircle.com/34df7015-ce8e-4451-bfa2-dd4ffe91e8b7"},
+  {"slug":"lance-b","type":"youtube_channel","channel_id":"UCzksXiC-Ju-DTIZmMiaOVfQ"},
+  {
+    "slug": "cem-karsan",
+    "type": "youtube_person",
+    "match": "Karsan",
+    "min_seconds": 480,
+    "max_seconds": 7200,
+    "weekly_cap": 3,
+    "dedupe_channel_id": "UCLJiSMXJ9K-1AOTqIqdXJgQ",
+    "deny_channel_names": ["Link Zag"],
+    "search": "ytsearchdate20:Cem Karsan",
+    "backfill_ids": ["ytXZBUIrd2Q", "VUIv4gAsYqA", "jOX1pz6Cvh8"],
+    "skip_ids": ["xFBNhDRkC6M"],
+    "reserved": [{"id": "xFBNhDRkC6M", "published_at": "2026-11-16T17:00:00.000Z"}],
+    "channels": [
+      {"name": "tastylive", "channel_id": "UCLJiSMXJ9K-1AOTqIqdXJgQ"},
+      {"name": "top-traders-unplugged", "channel_id": "UCt-_RaV_mFlyXDmhYnIm0Ug"},
+      {"name": "real-vision", "channel_id": "UCGXWKlq1Oxr3ddEtmKhAkPg"},
+      {"name": "thoughtful-money", "channel_id": "UCjqe6xtZYTfvA4pHs0HgJsQ"},
+      {"name": "monetary-matters", "channel_id": "UCeyqw1Ns_cnhSJh5XvXPWgw"},
+      {"name": "kai-media", "channel_id": "UChrx0LQWgRhTuVqUXEbM6Cg"},
+      {"name": "srp", "channel_id": "UC7dVLI5HxFZ6CEKA7rHhzoQ"},
+      {"name": "forward-guidance", "channel_id": "UCkrwgzhIBKccuDsi_SvZtnQ"}
+    ]
+  }
+]
