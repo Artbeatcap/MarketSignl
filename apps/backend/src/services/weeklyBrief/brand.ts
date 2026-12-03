@@ -1,5 +1,6 @@
 import { CHART_COLORS } from '@chartsignl/core';
 import type { WeeklyBrand } from './types.js';
+import { webUrl } from '../briefShared/webUrl.js';
 
 /** Fallback if package resolution races during local scripts. */
 const colors = CHART_COLORS ?? {
@@ -12,11 +13,15 @@ const colors = CHART_COLORS ?? {
 /** ChartSignl product tokens for weekly + daily brief emails (not Options Plunge). */
 export const CHARTSIGNL_BRAND: WeeklyBrand = {
   name: 'ChartSignl',
-  appUrl: process.env.FRONTEND_URL?.includes('app.chartsignl')
-    ? process.env.FRONTEND_URL
-    : 'https://app.chartsignl.com',
-  // Served as static HTML that launches chartsignl:// (and Android intent) when the app is installed
-  chartsUrl: 'https://www.chartsignl.com/open-app',
+  get appUrl() {
+    return process.env.FRONTEND_URL?.includes('app.chartsignl')
+      ? process.env.FRONTEND_URL
+      : 'https://app.chartsignl.com';
+  },
+  // Same bridge page the morning CTA uses. Read at render time so the env override applies.
+  get chartsUrl() {
+    return webUrl('/open-app');
+  },
   accent: colors.lineStroke,
   accentLight: colors.prediction,
   support: colors.support,

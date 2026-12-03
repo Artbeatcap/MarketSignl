@@ -1,4 +1,5 @@
 const { getDefaultConfig } = require('expo/metro-config');
+const fs = require('fs');
 const path = require('path');
 
 const projectRoot = __dirname;
@@ -24,6 +25,14 @@ const defaultResolve = config.resolver.resolveRequest;
 config.resolver.resolveRequest = (context, moduleName, platform) => {
   if (moduleName === 'zustand' || moduleName.startsWith('zustand/')) {
     return { type: 'sourceFile', filePath: require.resolve(moduleName) };
+  }
+  // Metro does not apply the package exports map, so subpath imports miss src/.
+  if (moduleName.startsWith('@chartsignl/core/')) {
+    const subpath = moduleName.slice('@chartsignl/core/'.length);
+    const sourceFile = path.join(repoRoot, 'packages', 'core', 'src', `${subpath}.ts`);
+    if (fs.existsSync(sourceFile)) {
+      return { type: 'sourceFile', filePath: sourceFile };
+    }
   }
   return defaultResolve
     ? defaultResolve(context, moduleName, platform)

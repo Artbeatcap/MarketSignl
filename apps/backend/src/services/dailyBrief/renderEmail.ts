@@ -9,6 +9,7 @@ import {
 } from './brand.js';
 import { EMAIL_FONT, emailClientCss } from '../briefShared/emailCss.js';
 import { analyzeHref, clipPreheader, displayCompanyName } from '../briefShared/emailText.js';
+import { webUrl } from '../briefShared/webUrl.js';
 import { sanitizeAiField, sanitizeDailySections } from '../../lib/briefSanitize.js';
 import { NO_CATALYST, calendarLabel, cleanHeadlines, clipSummary, explainableMovers, hideIsoDates, repairCard, replaceForbidden } from '../../lib/briefReason.js';
 import { asOfIso } from '../../lib/briefRenderQa.js';
@@ -522,7 +523,7 @@ export function renderDailyBriefEmail(options: RenderEmailOptions): string {
         ${openingBias}
         <tr>
           <td class="px" style="padding-top:12px;">
-            <a href="https://app.chartsignl.com/brief?src=email" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:14px;font-weight:600;color:${brand.accent};text-decoration:underline;">Read this brief in the app →</a>
+            <a href="${escapeHtml(webUrl('/brief', { src: 'email' }))}" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:14px;font-weight:600;color:${brand.accent};text-decoration:underline;">Read this brief in the app →</a>
           </td>
         </tr>
         ${renderPriorLevels(options.priorLevels)}
@@ -541,7 +542,7 @@ export function renderDailyBriefEmail(options: RenderEmailOptions): string {
             <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
               <tr>
                 <td align="center" style="border-radius:10px;background:${brand.cta};">
-                  <a class="cta-btn" href="${escapeHtml(brand.chartsUrl || brand.appUrl)}" style="display:inline-block;padding:14px 22px;font-family:${EMAIL_FONT};font-size:15px;font-weight:700;color:#ffffff;border-radius:10px;line-height:1.3;text-align:center;">Pull these levels up on live charts →</a>
+                  <a class="cta-btn" href="${escapeHtml(webUrl('/open-app'))}" style="display:inline-block;padding:14px 22px;font-family:${EMAIL_FONT};font-size:15px;font-weight:700;color:#ffffff;border-radius:10px;line-height:1.3;text-align:center;">Pull these levels up on live charts →</a>
                 </td>
               </tr>
             </table>

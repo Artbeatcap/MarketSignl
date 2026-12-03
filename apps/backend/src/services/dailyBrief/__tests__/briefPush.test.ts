@@ -8,6 +8,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 
 import type { DailyContent } from '../types.js';
 import { buildPreheader, renderDailyBriefEmail } from '../renderEmail.js';
+import { webUrl } from '../../briefShared/webUrl.js';
 import { publishGatedBrief } from '../publish.js';
 import { accountForMorningPush, holdMorningPush, sendDailyBriefPush } from '../push.js';
 import { checkDailyBriefReceipts } from '../receipts.js';
@@ -202,11 +203,12 @@ function morningRow(db: MemoryDb, brief = content(), complete = true, missing: B
 }
 
 await test('email gains one in-app link and keeps the chart button', async () => {
+  delete process.env.CHARTSIGNL_WEB_BASE_URL;
   const html = renderDailyBriefEmail({
     content: content(),
     unsubscribeUrl: 'https://example.com/unsub',
   });
-  const linkAt = html.indexOf('https://app.chartsignl.com/brief?src=email');
+  const linkAt = html.indexOf(webUrl('/brief', { src: 'email' }));
   const biasAt = html.indexOf('This morning');
   const buttonAt = html.indexOf('Pull these levels up on live charts');
   assert.ok(linkAt > biasAt);
@@ -467,6 +469,7 @@ await test('/send dryRun and testEmail publish nothing, and the real send does n
   process.env.CRON_SECRET = 'test-cron';
   process.env.BRIEF_PUSH_ENABLED = 'true';
   route.setDailyBriefSendHooksForTests({
+    checkLinks: async () => {},
     loadArtifact: async () => ({
       id: 'art',
       date_label: brief.date_label,

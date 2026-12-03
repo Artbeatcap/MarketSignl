@@ -31,6 +31,7 @@ services:
       - CRON_SECRET=${CRON_SECRET:-}
       - API_URL=${API_URL:-https://api.chartsignl.com}
       - FRONTEND_URL=${FRONTEND_URL:-https://app.chartsignl.com}
+      - CHARTSIGNL_WEB_BASE_URL=${CHARTSIGNL_WEB_BASE_URL:-https://www.chartsignl.com}
       - SENDGRID_API_KEY=${SENDGRID_API_KEY:-}
       - SENDGRID_WEBHOOK_PUBLIC_KEY=${SENDGRID_WEBHOOK_PUBLIC_KEY:-}
       - WEEKLY_CONTENT_INGEST_SECRET=${WEEKLY_CONTENT_INGEST_SECRET:-}

@@ -6,6 +6,8 @@ import { supabaseAdmin } from '../lib/supabase.js';
 import { saveArtifact, getLatestArtifact } from '../services/weeklyBrief/store.js';
 import { checkArtifactFreshness } from '../services/weeklyBrief/freshness.js';
 import { postWeeklyBriefAlert } from '../services/weeklyBrief/alert.js';
+import { postDailyBriefAlert } from '../services/dailyBrief/alert.js';
+import { assertBriefLinksLive, BriefLinkCheckError } from '../services/briefShared/linkCheck.js';
 import { parseWeeklyContent } from '../services/weeklyBrief/validate.js';
 import {
   buildPreheader,
@@ -100,15 +102,14 @@ internalWeeklyBriefRoute.post('/send', async (c) => {
   });
   const content = prepared.content;
   const placeholderUnsub = `${getApiBaseUrl()}/api/weekly-brief/unsubscribe?token=preview`;
+  const html = renderWeeklyBriefEmail({
+    content,
+    preheader: buildPreheader(content),
+    unsubscribeUrl: placeholderUnsub,
+    levelScorecard: prepared.scorecard,
+  });
 
   if (dryRun) {
-    const html = renderWeeklyBriefEmail({
-      content,
-      preheader: buildPreheader(content),
-      unsubscribeUrl: placeholderUnsub,
-      levelScorecard: prepared.scorecard,
-    });
-
     await mkdir(resolve(__dirname, '../../tmp'), { recursive: true });
     await writeFile(DRY_RUN_PATH, html, 'utf-8');
     console.log(`[weekly-brief] Dry run HTML written to ${DRY_RUN_PATH}`);
@@ -122,6 +123,17 @@ internalWeeklyBriefRoute.post('/send', async (c) => {
       preheader: buildPreheader(content),
       qa: prepared.qa,
     });
+  }
+
+  try {
+    await assertBriefLinksLive(html, { alert: postDailyBriefAlert });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (!(err instanceof BriefLinkCheckError)) {
+      console.error(`[weekly-brief] BRIEF LINK CHECK FAILED ${message}`);
+      await postDailyBriefAlert(`BRIEF LINK CHECK FAILED ${message}`);
+    }
+    return c.json({ success: false, error: message }, 502);
   }
 
   if (testEmail) {

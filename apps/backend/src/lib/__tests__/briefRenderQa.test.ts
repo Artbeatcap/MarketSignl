@@ -271,6 +271,7 @@ await test('the send route itself repairs Friday before anything is mailed', asy
   process.env.CRON_SECRET = 'test-cron';
   const mailed: string[] = [];
   route.setDailyBriefSendHooksForTests({
+    checkLinks: async () => {},
     now: () => Date.parse('2026-11-13T13:30:00.000Z'),
     loadArtifact: async () => ({
       id: 'art',

@@ -1,5 +1,7 @@
 import type { WeeklyBrand, WeeklyContent } from './types.js';
 import { CHARTSIGNL_BRAND } from './brand.js';
+import { sanitizeAiField, sanitizeDailySections } from '../../lib/briefSanitize.js';
+import { webUrl } from '../briefShared/webUrl.js';
 
 export interface LevelScorecardView {
   met: number;
@@ -231,14 +233,17 @@ function renderScorecard(card: LevelScorecardView | null | undefined): string {
 }
 
 export function buildPreheader(content: WeeklyContent, maxLen = 120): string {
-  const text = content.sections.major_driver || '';
+  const text = sanitizeAiField(content.sections.major_driver || '');
   if (text.length <= maxLen) return text;
   return `${text.slice(0, maxLen - 1).trim()}…`;
 }
 
 export function renderWeeklyBriefEmail(options: RenderEmailOptions): string {
   const brand = options.brand ?? CHARTSIGNL_BRAND;
-  const content = options.content;
+  const content: WeeklyContent = {
+    ...options.content,
+    sections: sanitizeDailySections(options.content.sections),
+  };
   const preheader = options.preheader ?? buildPreheader(content);
   const preferencesUrl = options.preferencesUrl ?? brand.appUrl;
 
@@ -356,7 +361,7 @@ export function renderWeeklyBriefEmail(options: RenderEmailOptions): string {
             <table role="presentation" cellpadding="0" cellspacing="0">
               <tr>
                 <td align="center" style="border-radius:10px;background:${brand.cta};">
-                  <a href="${escapeHtml(brand.appUrl)}" style="display:inline-block;padding:14px 30px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:15px;font-weight:700;color:#ffffff;border-radius:10px;">Pull these levels up on live charts →</a>
+                  <a href="${escapeHtml(webUrl('/open-app'))}" style="display:inline-block;padding:14px 30px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:15px;font-weight:700;color:#ffffff;border-radius:10px;">Pull these levels up on live charts →</a>
                 </td>
               </tr>
             </table>

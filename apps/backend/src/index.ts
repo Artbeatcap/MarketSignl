@@ -1,4 +1,5 @@
 import { config } from 'dotenv';
+import { assertChartsignlWebBaseUrl } from './services/briefShared/webUrl.js';
 import { resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { dirname } from 'path';
@@ -190,6 +191,9 @@ if (missingVars.length > 0) {
   ${missingVars.includes('MASSIVE_API_KEY') ? '  Get Massive API key: https://massive.com\n' : ''}
 `);
 }
+
+const chartsignlWebBaseUrl = assertChartsignlWebBaseUrl();
+console.log(`  CHARTSIGNL_WEB_BASE_URL: ${chartsignlWebBaseUrl}`);
 
 // Start server
 const port = parseInt(process.env.PORT || '4000');
