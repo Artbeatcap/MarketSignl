@@ -7,7 +7,7 @@ export type FreshnessResult =
   | { ok: true }
   | { ok: false; reason: string };
 
-export function checkArtifactFreshness(stored: StoredWeeklyBrief | null): FreshnessResult {
+export function checkArtifactFreshness(stored: StoredWeeklyBrief | null, now = Date.now()): FreshnessResult {
   if (!stored) {
     return { ok: false, reason: 'No weekly brief artifact found' };
   }
@@ -25,7 +25,7 @@ export function checkArtifactFreshness(stored: StoredWeeklyBrief | null): Freshn
     return { ok: false, reason: `Invalid generated_at: ${stored.generated_at}` };
   }
 
-  const ageMs = Date.now() - generatedAt;
+  const ageMs = now - generatedAt;
   if (ageMs > MAX_AGE_MS) {
     const days = Math.floor(ageMs / (24 * 60 * 60 * 1000));
     return { ok: false, reason: `Artifact is ${days} days old (max 8 days)` };
