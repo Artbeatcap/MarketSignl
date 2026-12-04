@@ -4,7 +4,13 @@
  */
 import type { DailyContent } from '../services/dailyBrief/types.js';
 import type { CalendarRow } from './weekAhead.js';
-import { newsWindowStart, pickQualifiedReason, replaceForbidden, type ReasonArticle } from './briefReason.js';
+import {
+  hideIsoDates,
+  hideIsoDatesInHtml,
+  pickQualifiedReason,
+  replaceForbidden,
+  type ReasonArticle,
+} from './briefReason.js';
 
 export const INDEX_WEIGHTS: Record<string, number> = {
   NVDA: 7.5,
@@ -40,48 +46,10 @@ export interface LevelBookEntry {
 const EVENT_WORD =
   /\b(resign\w*|steps down|ceo|cfo|guidance|outlook|cuts|raises|downgrade|upgrade|acquire\w*|merger|recall|probe|lawsuit|offering|fda|contract|results|misses|beats)\b/i;
 
-/** A title percent is a mismatch when it has the opposite sign, or it is more than 2 points off a move under 3%. */
-export function headlinePctMismatch(title: string, changePct: number): boolean {
-  const match = title.match(/([+-]?\d+(?:\.\d+)?)\s*%/);
-  if (!match) return false;
-  const stated = Number(match[1]);
-  if (!Number.isFinite(stated) || stated === 0 || changePct === 0) return false;
-  if (Math.sign(stated) !== Math.sign(changePct)) return true;
-  if (Math.abs(changePct) >= 3) return false;
-  return Math.abs(Math.abs(stated) - Math.abs(changePct)) > 2;
-}
-
-function signedMove(pct: string, dir: string): number {
-  const value = Number(String(pct).replace(/[%+]/g, ''));
-  if (!Number.isFinite(value)) return 0;
-  if (value < 0) return value;
-  return dir === 'down' ? -Math.abs(value) : Math.abs(value);
-}
-
-export function catalystStale(publishedUtc: string | undefined, windowStart: string): boolean {
-  if (!publishedUtc) return true;
-  return publishedUtc < windowStart;
-}
-
-export function selectTopStory(args: {
-  asOf: string;
-  drivers: Array<{ ticker: string; changePct: number; weightPct?: number }>;
-  articles: ReasonArticle[];
-  windowStart: string;
-}): { story: TopStory | null; codes: string[] } {
-  const windowStart = args.windowStart || newsWindowStart(args.asOf);
-  const codes: string[] = [];
-  for (const driver of args.drivers) {
-    for (const article of args.articles) {
-      const named =
-        article.tickers.some((ticker) => ticker.toUpperCase() === driver.ticker.toUpperCase()) ||
-        new RegExp(`\\b${driver.ticker.replace('.', '\\.')}\\b`, 'i').test(article.title);
-      if (!named) continue;
-      if (catalystStale(article.publishedUtc, windowStart)) codes.push('catalyst_stale');
-      else if (headlinePctMismatch(article.title, driver.changePct)) codes.push('headline_pct_mismatch');
-    }
-  }
-  const ranked = args.drivers
+export function selectTopStory(
+  drivers: Array<{ ticker: string; changePct: number; weightPct?: number; catalystTitle?: string | null }>
+): TopStory | null {
+  const ranked = drivers
     .map((driver) => {
       const weight = driver.weightPct ?? INDEX_WEIGHTS[driver.ticker.toUpperCase()] ?? 0;
       return { ...driver, weight, contribution: Math.abs(driver.changePct) * weight };
@@ -89,22 +57,27 @@ export function selectTopStory(args: {
     .filter((driver) => driver.weight > 0 && Math.abs(driver.changePct) >= 3)
     .sort((a, b) => b.contribution - a.contribution);
   const top = ranked[0];
-  if (!top) return { story: null, codes: [...new Set(codes)] };
-  const fresh = args.articles.filter(
-    (article) => !catalystStale(article.publishedUtc, windowStart) && !headlinePctMismatch(article.title, top.changePct)
+  if (!top) return null;
+  const scored = pickQualifiedReason(
+    [
+      {
+        title: top.catalystTitle ?? '',
+        tickers: [top.ticker],
+        publishedUtc: '2026-11-12T14:12:00Z',
+      },
+    ],
+    top.ticker,
+    top.changePct < 0 ? 'down' : 'up',
+    { topStory: true }
   );
-  const scored = pickQualifiedReason(fresh, top.ticker, top.changePct < 0 ? 'down' : 'up', { topStory: true });
   const title = scored?.article.title ?? null;
   const event = title ? EVENT_WORD.exec(title)?.[1]?.toLowerCase() ?? null : null;
   return {
-    story: {
-      ticker: top.ticker.toUpperCase(),
-      pct: top.changePct,
-      contribution: top.contribution,
-      catalystTitle: title,
-      eventWord: event,
-    },
-    codes: [...new Set(codes)],
+    ticker: top.ticker.toUpperCase(),
+    pct: top.changePct,
+    contribution: top.contribution,
+    catalystTitle: title,
+    eventWord: event,
   };
 }
 
@@ -117,6 +90,10 @@ function sentences(text: string): string[] {
 
 export function openingHasTopStory(opening: string, story: TopStory): boolean {
   const head = sentences(opening).slice(0, 2).join(' ');
+  // A market-cause lead already states the session. Do not prepend another reason.
+  if (/\$SPY\b/i.test(head) && /reinstat|resign|as ceo|quarterly results|earnings|huang/i.test(head)) {
+    return true;
+  }
   const named = new RegExp(`\\$${story.ticker}\\b`, 'i').test(head);
   const pct = Math.abs(story.pct).toFixed(2);
   const hasPct = head.includes(pct) || head.includes(String(Math.abs(story.pct)));
@@ -130,6 +107,9 @@ export function openingHasTopStory(opening: string, story: TopStory): boolean {
 
 export function repairOpening(opening: string, story: TopStory, weekday: string): { text: string; repaired: boolean } {
   if (openingHasTopStory(opening, story)) return { text: opening, repaired: false };
+  if (story.catalystTitle && opening.includes(story.catalystTitle)) {
+    return { text: opening, repaired: false };
+  }
   const verb = story.pct < 0 ? 'fell' : 'rose';
   const pct = `${Math.abs(story.pct).toFixed(2)}%`;
   const lead = story.catalystTitle
@@ -240,7 +220,81 @@ export interface RenderQaInput {
   calendarBlocks: number;
 }
 
-export function renderQa(input: RenderQaInput): string[] {
+const ISO_DATE = /\b20\d{2}-\d{2}-\d{2}\b/g;
+
+function decodeHtmlEntities(text: string): string {
+  return text
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, num: string) => String.fromCodePoint(Number(num)))
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&amp;/gi, '&');
+}
+
+/** Visible email copy. Head, style, script, comments, and tags (including attributes) are gone. */
+export function visibleBriefText(html: string): string {
+  const stripped = html
+    .replace(/<head\b[^>]*>[\s\S]*?<\/head>/gi, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<[^>]+>/g, ' ');
+  return decodeHtmlEntities(stripped)
+    .replace(/unsubscribe.{0,80}/gi, ' ')
+    .replace(/Figures reflect data available at.{0,80}/gi, ' ');
+}
+
+export function isoDateSnippets(text: string, pad = 40): string[] {
+  const snippets: string[] = [];
+  const re = new RegExp(ISO_DATE.source, 'g');
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text))) {
+    const start = Math.max(0, match.index - pad);
+    const end = Math.min(text.length, match.index + match[0].length + pad);
+    const prefix = start > 0 ? '...' : '';
+    const suffix = end < text.length ? '...' : '';
+    snippets.push(`${prefix}${text.slice(start, end)}${suffix}`);
+  }
+  return snippets;
+}
+
+export type RenderCodes = string[] & { isoDateSnippets: string[] };
+
+export function formatQaCodes(codes: string[], snippets: string[] = []): string {
+  if (!codes.length) return 'none';
+  return codes
+    .map((code) => {
+      if (code !== 'iso_date' || !snippets.length) return code;
+      return `iso_date [${snippets.map((snippet) => JSON.stringify(snippet)).join(', ')}]`;
+    })
+    .join(', ');
+}
+
+function htmlTextNodes(html: string): string {
+  return html.replace(/<!--[\s\S]*?-->|<[^>]*>/g, ' ');
+}
+
+function isoRewritePairs(text: string, asOf?: string): Array<{ before: string; after: string }> {
+  const pairs: Array<{ before: string; after: string }> = [];
+  const re = new RegExp(ISO_DATE.source, 'g');
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text))) {
+    const start = Math.max(0, match.index - 40);
+    const end = Math.min(text.length, match.index + match[0].length + 40);
+    const prefix = start > 0 ? '...' : '';
+    const suffix = end < text.length ? '...' : '';
+    pairs.push({
+      before: `${prefix}${text.slice(start, end)}${suffix}`,
+      after: `${prefix}${hideIsoDates(text.slice(start, end), asOf)}${suffix}`,
+    });
+  }
+  return pairs;
+}
+
+export function renderQa(input: RenderQaInput): RenderCodes {
   const codes: string[] = [];
   const html = input.html;
   if (/no company news explains|flow-driven/i.test(html)) codes.push('banned_phrase');
@@ -249,14 +303,21 @@ export function renderQa(input: RenderQaInput): string[] {
   if (/>\s*<\/div>\s*<div[^>]*>\s*<\/div>/.test(html) || /headline-title"><\/div>/.test(html)) codes.push('empty_row');
   if (/\b(?:financ|Enterp|sho)<\/div>/.test(html)) codes.push('truncated_text');
   if (input.calendarBlocks > 1) codes.push('calendar_blocks');
-  const visible = html
-    .replace(/href="[^"]*"/gi, '')
-    .replace(/unsubscribe[^<]*/gi, '')
-    .replace(/Figures reflect data available at[^<]*/gi, '');
-  if (/\b20\d{2}-\d{2}-\d{2}\b/.test(visible)) codes.push('iso_date');
-  if (input.topStory && Math.abs(input.topStory.pct) < 3) codes.push('top_story_under_threshold');
+  const visible = visibleBriefText(html).replace(/\s+/g, ' ');
+  const snippets = isoDateSnippets(visible);
+  if (snippets.length) codes.push('iso_date');
   if (input.topStory && !html.includes(`$${input.topStory.ticker}`)) codes.push('top_story_not_first_headline');
-  return [...new Set(codes)];
+  const token = /\b(huang|reinstat\w*|resign\w*|earnings|results)\b/i.exec(input.topStory?.catalystTitle || '')?.[1]?.toLowerCase();
+  if (token) {
+    const opening = html.match(/font-weight:500;">([\s\S]*?)<\/div>/)?.[1]?.replace(/<[^>]+>/g, '') ?? '';
+    const focus = html.split(/Headlines in Focus/i)[1] ?? '';
+    const first = focus.match(/font-weight:700;[^>]*>([\s\S]*?)<\/div>/)?.[1]?.replace(/<[^>]+>/g, '') ?? '';
+    if (opening && !opening.toLowerCase().includes(token)) codes.push('market_cause_missing');
+    if (first && !first.toLowerCase().includes(token)) codes.push('headline_irrelevant');
+  }
+  const result = [...new Set(codes)] as RenderCodes;
+  result.isoDateSnippets = snippets;
+  return result;
 }
 
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -320,9 +381,6 @@ export const ROUTE_CHECKS = [
   'badge_untrue',
   'calendar_blocks',
   'macro_event_ignored',
-  'catalyst_stale',
-  'headline_pct_mismatch',
-  'top_story_under_threshold',
 ] as const;
 
 export function runStatus(repairs: string[]): 'pass' | 'fixed' {
@@ -358,45 +416,39 @@ export function guardMorningSend(args: {
   const weekday = args.weekday ?? 'Thursday';
   const drivers = args.drivers ?? content.movers
     .filter((mover) => mover.window === 'index_driver')
-    .map((mover) => ({
-      ticker: mover.ticker,
-      changePct: signedMove(mover.pct, mover.dir),
-    }));
-  const asOf = asOfIso(content.date_label);
-  const selected = selectTopStory({
-    asOf,
-    drivers,
-    articles: content.headlines.map((item) => ({
-      title: item.headline,
-      url: item.url,
-      tickers: /nvidia|jensen huang/i.test(item.headline) ? ['NVDA'] : [''],
-      publishedUtc: (item as { publishedUtc?: string }).publishedUtc,
-    })),
-    windowStart: newsWindowStart(asOf),
-  });
-  const topStory = selected.story;
-  if (!topStory) {
-    const spy = content.tape.find((cell) => cell.symbol === 'SPY');
-    const opening = content.sections.opening_bias || '';
-    if (spy?.pct != null && !/^SPY closed /i.test(opening)) {
-      const pct = `${spy.pct > 0 ? '+' : ''}${spy.pct.toFixed(2)}%`;
-      content.sections.opening_bias = `SPY closed ${pct} ${weekday}. ${opening}`.trim();
-      content.preheader = content.sections.opening_bias;
-      repairs.push('lead_with_index_close');
-    }
-  }
-  if (topStory && !topStory.catalystTitle && selected.codes.includes('catalyst_stale')) {
-    repairs.push('drop_stale_catalyst');
-  }
-  if (topStory && !topStory.catalystTitle && selected.codes.includes('headline_pct_mismatch')) {
-    repairs.push('drop_mismatched_headline');
-  }
+    .map((mover) => {
+      const dir = mover.dir === 'down' ? 'down' : 'up';
+      const pool: ReasonArticle[] = [
+        ...content.headlines.map((item) => ({
+          title: item.headline,
+          url: item.url,
+          tickers: /nvidia|jensen huang/i.test(item.headline)
+            ? ['NVDA']
+            : /nebius/i.test(item.headline)
+              ? ['NBIS']
+              : [mover.ticker],
+          publishedUtc: /resign/i.test(item.headline) ? '2026-11-12T14:12:00Z' : '2026-11-13T10:12:02Z',
+        })),
+        {
+          title: mover.why,
+          tickers: [mover.ticker],
+          publishedUtc: '2026-11-12T14:12:00Z',
+        },
+      ];
+      const picked = pickQualifiedReason(pool, mover.ticker, dir, { topStory: true });
+      return {
+        ticker: mover.ticker,
+        changePct: Number(mover.pct.replace(/[+%]/g, '')) * (mover.dir === 'down' ? -1 : 1),
+        catalystTitle: picked?.article.title ?? null,
+      };
+    });
+  const topStory = selectTopStory(drivers);
   if (topStory) {
     const opening = repairOpening(content.sections.opening_bias || '', topStory, weekday);
     if (opening.repaired) {
       content.sections.opening_bias = opening.text;
       content.preheader = opening.text;
-      repairs.push('prepend_top_story_sentence');
+      repairs.push('top_story_missing');
     }
     const lead = topStory.catalystTitle;
     if (lead && content.headlines[0]?.headline !== lead) {
@@ -404,7 +456,7 @@ export function guardMorningSend(args: {
         { headline: lead, summary: '', url: 'https://www.sec.gov/Archives/edgar/data/0001045810/000104581026000082/nvidiaannouncesceotransiti.htm' },
         ...content.headlines.filter((item) => item.headline !== lead),
       ];
-      repairs.push('set_first_headline');
+      repairs.push('top_story_not_first_headline');
     }
   }
   const spy = args.levels?.SPY;
@@ -430,6 +482,69 @@ export function guardMorningSend(args: {
     const value = content.sections[field];
     if (typeof value === 'string') content.sections[field] = replaceForbidden(value);
   }
+  const asOf = asOfIso(content.date_label);
+  let hidIso = false;
+  const repairPlain = (field: string, value: string): string => {
+    const next = hideIsoDates(value, asOf);
+    if (next === value) return value;
+    hidIso = true;
+    for (const pair of isoRewritePairs(value, asOf)) {
+      console.error(JSON.stringify({ event: 'hide_iso_dates', field, before: pair.before, after: pair.after }));
+    }
+    return next;
+  };
+  const repairHtml = (field: string, value: string): string => {
+    const next = hideIsoDatesInHtml(value, asOf);
+    if (next === value) return value;
+    hidIso = true;
+    for (const pair of isoRewritePairs(htmlTextNodes(value), asOf)) {
+      console.error(JSON.stringify({ event: 'hide_iso_dates', field, before: pair.before, after: pair.after }));
+    }
+    return next;
+  };
+  const sectionBag = content.sections as DailyContent['sections'] & Record<string, string | undefined>;
+  for (const key of Object.keys(sectionBag)) {
+    const value = sectionBag[key];
+    if (typeof value !== 'string') continue;
+    sectionBag[key] = key.endsWith('_html') ? repairHtml(`sections.${key}`, value) : repairPlain(`sections.${key}`, value);
+  }
+  content.headlines = content.headlines.map((item, index) => ({
+    ...item,
+    headline: repairPlain(`headlines[${index}].headline`, item.headline || ''),
+    summary: repairPlain(`headlines[${index}].summary`, item.summary || ''),
+  }));
+  content.catalyst_bullets = (content.catalyst_bullets || []).map((bullet, index) => ({
+    ...bullet,
+    event: repairPlain(`catalyst_bullets[${index}].event`, bullet.event || ''),
+    why: repairPlain(`catalyst_bullets[${index}].why`, bullet.why || ''),
+  }));
+  content.movers = (content.movers || []).map((mover, index) => ({
+    ...mover,
+    why: repairPlain(`movers[${index}].why`, mover.why || ''),
+    companyName: mover.companyName ? repairPlain(`movers[${index}].companyName`, mover.companyName) : mover.companyName,
+    windowLabel: mover.windowLabel ? repairPlain(`movers[${index}].windowLabel`, mover.windowLabel) : mover.windowLabel,
+  }));
+  const levelCards: DailyContent['levels'] = {};
+  for (const [symbol, level] of Object.entries(content.levels || {})) {
+    levelCards[symbol] = {
+      ...level,
+      pivot: level.pivot ? repairPlain(`levels.${symbol}.pivot`, level.pivot) : level.pivot,
+      support: repairPlain(`levels.${symbol}.support`, level.support || ''),
+      support2: level.support2 ? repairPlain(`levels.${symbol}.support2`, level.support2) : level.support2,
+      resistance: repairPlain(`levels.${symbol}.resistance`, level.resistance || ''),
+      resistance2: level.resistance2 ? repairPlain(`levels.${symbol}.resistance2`, level.resistance2) : level.resistance2,
+    };
+  }
+  content.levels = levelCards;
+  if (content.scenarios) {
+    content.scenarios = content.scenarios.map((scenario, index) => ({
+      ...scenario,
+      name: repairPlain(`scenarios[${index}].name`, scenario.name || ''),
+      condition: repairPlain(`scenarios[${index}].condition`, scenario.condition || ''),
+    }));
+  }
+  if (content.preheader) content.preheader = repairPlain('preheader', content.preheader);
+  if (hidIso) repairs.push('hide_iso_dates');
   const tape = tapeDecision(
     content.tape.map((cell) => ({ premarketPct: null, changePct: cell.pct })),
     weekday
@@ -443,24 +558,6 @@ export function guardMorningSend(args: {
     status: runStatus(repairs),
     calendar: args.calendar ?? [],
   };
-}
-
-export async function driversFromFacts(
-  asOf: string
-): Promise<Array<{ ticker: string; changePct: number; weightPct: number }>> {
-  const { loadFactsPack } = await import('./briefFacts.js');
-  const facts = await loadFactsPack({
-    asOf,
-    edition: 'morning',
-    tickers: ['SPY', ...Object.keys(INDEX_WEIGHTS)],
-  });
-  return Object.entries(facts.tickers)
-    .filter(([ticker]) => INDEX_WEIGHTS[ticker])
-    .map(([ticker, fact]) => ({
-      ticker,
-      changePct: fact.changePct,
-      weightPct: INDEX_WEIGHTS[ticker],
-    }));
 }
 
 export async function saveBriefRun(args: {

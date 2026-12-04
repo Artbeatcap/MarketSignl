@@ -195,10 +195,11 @@ export function clipSummary(text: string, limit = 220): string {
   return slice.slice(0, end + 1);
 }
 
-export function calendarLabel(date: string, asOf?: string): string {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return date;
-  if (asOf && date === asOf) return 'Today';
-  const parsed = new Date(`${date}T12:00:00Z`);
+const ISO_DATE = /20\d{2}-\d{2}-\d{2}/;
+
+function formatCalendarDay(iso: string, asOf?: string): string {
+  if (asOf && iso === asOf) return 'Today';
+  const parsed = new Date(`${iso}T12:00:00Z`);
   return new Intl.DateTimeFormat('en-US', {
     weekday: 'short',
     month: 'short',
@@ -207,8 +208,24 @@ export function calendarLabel(date: string, asOf?: string): string {
   }).format(parsed);
 }
 
+export function calendarLabel(date: string, asOf?: string): string {
+  const value = date || '';
+  const leading = /^(20\d{2}-\d{2}-\d{2})(?=$|[\sT])/.exec(value);
+  if (leading) return formatCalendarDay(leading[1], asOf);
+  if (!ISO_DATE.test(value)) return value;
+  return value.replace(/\b(20\d{2}-\d{2}-\d{2})\b/g, (iso) => formatCalendarDay(iso, asOf));
+}
+
 export function hideIsoDates(text: string, asOf?: string): string {
   return (text || '').replace(/\b(20\d{2}-\d{2}-\d{2})\b/g, (iso) => calendarLabel(iso, asOf));
+}
+
+/** Rewrite text nodes only. Tags, comments, and attribute values stay untouched. */
+export function hideIsoDatesInHtml(html: string, asOf?: string): string {
+  return (html || '').replace(/<!--[\s\S]*?-->|<[^>]*>|[^<]+/g, (part) => {
+    if (part.startsWith('<')) return part;
+    return hideIsoDates(part, asOf);
+  });
 }
 
 /** Prior session open minus 12 hours. Monday starts before Friday's open. */

@@ -207,7 +207,7 @@ await test('email gains one in-app link and keeps the chart button', async () =>
     unsubscribeUrl: 'https://example.com/unsub',
   });
   const linkAt = html.indexOf('https://app.chartsignl.com/brief?src=email');
-  const biasAt = html.indexOf('This morning');
+  const biasAt = html.indexOf('Opening bias');
   const buttonAt = html.indexOf('Pull these levels up on live charts');
   assert.ok(linkAt > biasAt);
   assert.ok(buttonAt > linkAt);

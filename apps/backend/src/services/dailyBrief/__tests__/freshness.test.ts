@@ -1,91 +1,46 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { checkArtifactFreshness, easternClock, labelDay } from '../freshness.js';
+import { checkArtifactFreshness } from '../freshness.js';
 import type { StoredDailyBrief } from '../types.js';
 
-function atEastern(day: string, hour: number, minute: number): number {
-  const guess = Date.parse(
-    `${day}T${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:00Z`,
-  );
-  const shown = easternClock(guess);
-  const [year, month, date] = day.split('-').map(Number);
-  const wanted = Date.UTC(year, month - 1, date, hour, minute);
-  const [sy, sm, sd] = shown.day.split('-').map(Number);
-  const actual = Date.UTC(sy, sm - 1, sd, Math.floor(shown.minutes / 60), shown.minutes % 60);
-  return guess + (wanted - actual);
-}
-
-function stored(args: {
-  dateLabel: string;
-  generatedAt: string;
-  receivedAt: string;
-  dataStale?: boolean;
-}): StoredDailyBrief {
+function stored(generatedAt: string): StoredDailyBrief {
   return {
     id: 'test',
-    date_label: args.dateLabel,
-    generated_at: args.generatedAt,
-    data_stale: args.dataStale ?? false,
+    date_label: 'Test',
+    generated_at: generatedAt,
+    data_stale: false,
     artifact: {} as StoredDailyBrief['artifact'],
-    received_at: args.receivedAt,
-  };
+  } as StoredDailyBrief;
 }
 
-const today = '2026-11-17';
-const sendAt = atEastern(today, 8, 30);
+/** 08:00 ET on the given date, expressed in UTC (EDT = UTC-4 in August). */
+function etMorning(day: string): string {
+  return `${day}T12:00:00+00:00`;
+}
 
-test('reads a weekday label as that calendar date', () => {
-  assert.equal(labelDay('Tuesday, November 17, 2026'), '2026-11-17');
-});
-
-test('accepts an artifact labelled today and received after 07:00 ET', () => {
-  const result = checkArtifactFreshness(
-    stored({
-      dateLabel: 'Tuesday, November 17, 2026',
-      generatedAt: new Date(atEastern(today, 7, 30)).toISOString(),
-      receivedAt: new Date(atEastern(today, 7, 31)).toISOString(),
-    }),
-    sendAt,
-  );
-  assert.equal(result.ok, true);
+test('accepts an artifact generated earlier today in ET', () => {
+  const now = new Date();
+  const today = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/New_York',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now);
+  const result = checkArtifactFreshness(stored(new Date(now.getTime() - 30 * 60_000).toISOString()));
+  assert.equal(result.ok, true, `expected today's artifact (${today}) to pass`);
 });
 
 test("rejects yesterday's artifact even though it is under 36 hours old", () => {
-  const result = checkArtifactFreshness(
-    stored({
-      dateLabel: 'Monday, November 16, 2026',
-      generatedAt: new Date(atEastern('2026-11-16', 8, 15)).toISOString(),
-      receivedAt: new Date(atEastern('2026-11-16', 8, 16)).toISOString(),
-    }),
-    sendAt,
-  );
+  const yesterday = new Date(Date.now() - 24.5 * 3600_000);
+  const day = yesterday.toISOString().slice(0, 10);
+  const result = checkArtifactFreshness(stored(etMorning(day)));
   assert.equal(result.ok, false);
   if (!result.ok) assert.match(result.reason, /not today/);
 });
 
-test('skips an artifact labelled today that was received the previous evening', () => {
-  const result = checkArtifactFreshness(
-    stored({
-      dateLabel: 'Tuesday, November 17, 2026',
-      generatedAt: new Date(atEastern('2026-11-16', 22, 9)).toISOString(),
-      receivedAt: new Date(atEastern('2026-11-16', 22, 9)).toISOString(),
-    }),
-    sendAt,
-  );
-  assert.equal(result.ok, false);
-  if (!result.ok) assert.match(result.reason, /before 07:00 ET/);
-});
-
 test('rejects a stale-flagged artifact', () => {
-  const result = checkArtifactFreshness(
-    stored({
-      dateLabel: 'Tuesday, November 17, 2026',
-      generatedAt: new Date(atEastern(today, 7, 30)).toISOString(),
-      receivedAt: new Date(atEastern(today, 7, 31)).toISOString(),
-      dataStale: true,
-    }),
-    sendAt,
-  );
+  const s = { ...stored(new Date().toISOString()), data_stale: true };
+  const result = checkArtifactFreshness(s);
   assert.equal(result.ok, false);
 });

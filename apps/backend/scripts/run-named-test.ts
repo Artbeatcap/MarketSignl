@@ -11,6 +11,8 @@ for (const target of targets) {
     await import('../src/lib/__tests__/briefStyle.test.ts');
   } else if (target.includes('chartLevels')) {
     await import('../src/lib/__tests__/chartLevels.test.ts');
+  } else if (target.includes('briefRenderQa')) {
+    await import('../src/lib/__tests__/briefRenderQa.test.ts');
   } else if (target.includes('briefQaGate')) {
     await import('../src/lib/__tests__/briefQaGate.test.ts');
     await import('../src/lib/__tests__/briefQaGate.nov13.test.ts');

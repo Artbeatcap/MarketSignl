@@ -4,8 +4,8 @@
  */
 import cron from 'node-cron';
 import type { DailyContent, HeadlineItem } from '../services/dailyBrief/types.js';
+
 import type { WeeklyContent } from '../services/weeklyBrief/types.js';
-import { guardMorningBrief } from './briefCompleteness.js';
 import { supabaseAdmin } from './supabase.js';
 import { addDaysISO, etDateISO, isWeekend } from './weekAhead.js';
 import {
@@ -38,6 +38,28 @@ import {
   type QaIssue,
   type ReferenceNote,
 } from './briefQaGate.js';
+
+export function assessCatalystHold(content: {
+  sections?: { opening_bias?: string };
+  headlines?: Array<{ headline?: string }>;
+  brief_sources?: { hold_send?: boolean; gate_codes?: string[]; market_cause?: string | null };
+}): { hold: boolean; codes: string[]; alert: string } {
+  const sources = content.brief_sources ?? {};
+  const codes = new Set<string>(sources.gate_codes ?? []);
+  const opening = content.sections?.opening_bias ?? "";
+  const head = opening.split(/(?<=[.!?])\s+/).slice(0, 2).join(" ");
+  const cause = (sources.market_cause ?? "").trim();
+  const token = /\b(huang|reinstat\w*|resign\w*|earnings|results|guidance)\b/i.exec(`${cause} ${head}`)?.[1]?.toLowerCase();
+  if (cause && token && !head.toLowerCase().includes(token)) codes.add("market_cause_missing");
+  const first = content.headlines?.[0]?.headline ?? "";
+  if (token && first && !first.toLowerCase().includes(token)) codes.add("headline_irrelevant");
+  const list = [...codes];
+  const hold =
+    Boolean(sources.hold_send) || list.includes("catalyst_after_move") || list.includes("market_cause_missing");
+  const alert = hold ? `BRIEF TOP STORY UNEXPLAINED\n${list.join(", ") || "no confirmed catalyst"}` : "";
+  return { hold, codes: list, alert };
+}
+
 
 const GATE_MS = 20_000;
 const MASSIVE_BASE = process.env.MASSIVE_BASE_URL?.trim() || 'https://api.massive.com';
@@ -82,34 +104,16 @@ export async function prepareDailyContent(args: {
 }): Promise<PreparedDaily> {
   const edition = args.edition ?? 'morning';
   const now = args.now ?? new Date();
-  const startedAt = Date.now();
-  const attempt = async (notify: boolean): Promise<PreparedDaily> => {
-    const original = cloneDaily(args.content);
-    try {
-      return await withDeadline(
-        runDaily(original, edition, notify, args.persist, now),
-        () => crashedDaily(original, edition, notify, now)
-      );
-    } catch (err) {
-      console.error(`[brief_qa] ${err instanceof Error ? err.message : String(err)}`);
-      return crashedDaily(original, edition, notify, now);
-    }
-  };
-
-  let prepared = await attempt(args.notify);
-  if (edition !== 'morning') return prepared;
-
-  const guarded = await guardMorningBrief({
-    content: prepared.content,
-    edition,
-    startedAt,
-    retry: async () => {
-      prepared = await attempt(false);
-      return prepared.content;
-    },
-    alert: (subject, body) => (args.notify ? sendAdminQaAlert(subject, body) : Promise.resolve()),
-  });
-  return { ...prepared, content: guarded.content };
+  const original = cloneDaily(args.content);
+  try {
+    return await withDeadline(
+      runDaily(original, edition, args.notify, args.persist, now),
+      () => crashedDaily(original, edition, args.notify, now)
+    );
+  } catch (err) {
+    console.error(`[brief_qa] ${err instanceof Error ? err.message : String(err)}`);
+    return crashedDaily(original, edition, args.notify, now);
+  }
 }
 
 export async function prepareWeeklyContent(args: {
@@ -384,6 +388,10 @@ async function runDaily(
   }
   const gradedLines = graded.levels.filter((level) => level.status !== 'open').map(priorCallLine);
   const qa = summary(resolved.status, resolved.result);
+  const catalystHold = assessCatalystHold(content as Parameters<typeof assessCatalystHold>[0]);
+  if (catalystHold.codes.length) {
+    qa.blockCodes = [...(qa.blockCodes ?? []), ...catalystHold.codes];
+  }
   const stamped = (body: DailyContent): DailyContent => ({ ...body, gate_block_codes: qa.blockCodes });
   if (!resolved.sendProse) {
     return {
@@ -485,48 +493,19 @@ async function crashedWeekly(content: WeeklyContent, notify: boolean, now: Date)
   };
 }
 
-export async function sendAdminQaAlert(subject: string, body: string): Promise<void> {
+async function sendAdminQaAlert(subject: string, body: string): Promise<void> {
   console.error(`[brief_qa] ${subject}\n${body}`);
   const to = process.env.ADMIN_ALERT_EMAIL?.trim();
   const key = process.env.SENDGRID_API_KEY?.trim();
-  if (!to || !key) {
-    console.error(
-      JSON.stringify({
-        event: 'admin_alert',
-        subject,
-        delivered: false,
-        reason: !to ? 'ADMIN_ALERT_EMAIL unset' : 'SENDGRID_API_KEY unset',
-      })
-    );
-    return;
-  }
-  try {
-    const sgMail = (await import('@sendgrid/mail')).default;
-    sgMail.setApiKey(key);
-    const [response] = await sgMail.send({
-      to,
-      from: process.env.DAILY_BRIEF_FROM || 'ChartSignl <daily@chartsignl.com>',
-      subject,
-      text: body,
-    });
-    console.log(
-      JSON.stringify({
-        event: 'admin_alert',
-        subject,
-        delivered: true,
-        status: response.statusCode,
-      })
-    );
-  } catch (err) {
-    console.error(
-      JSON.stringify({
-        event: 'admin_alert',
-        subject,
-        delivered: false,
-        reason: err instanceof Error ? err.message : String(err),
-      })
-    );
-  }
+  if (!to || !key) return;
+  const sgMail = (await import('@sendgrid/mail')).default;
+  sgMail.setApiKey(key);
+  await sgMail.send({
+    to,
+    from: process.env.DAILY_BRIEF_FROM || 'ChartSignl <daily@chartsignl.com>',
+    subject,
+    text: body,
+  });
 }
 
 /**

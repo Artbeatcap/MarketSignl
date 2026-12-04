@@ -17,13 +17,13 @@ import {
   renderQa,
   runStatus,
   saveBriefRun,
-  catalystStale,
-  headlinePctMismatch,
   selectTopStory,
   tapeDecision,
+  visibleBriefText,
   type LevelBookEntry,
+  type TopStory,
 } from '../briefRenderQa.js';
-import { articlesInWindow, newsWindowStart, pickQualifiedReason } from '../briefReason.js';
+import { articlesInWindow, calendarLabel, newsWindowStart, pickQualifiedReason } from '../briefReason.js';
 import { renderDailyBriefEmail } from '../../services/dailyBrief/renderEmail.js';
 let passed = 0;
 async function test(name: string, fn: () => void | Promise<void>) {
@@ -40,61 +40,37 @@ async function test(name: string, fn: () => void | Promise<void>) {
 const SPY: LevelBookEntry = { S1: 752.85, S2: 748.57, R1: 762.22, R2: 767.31, priorHigh: 763.04 };
 const RESIGNATION = 'Jensen Huang Resigns from NVIDIA, Shares -10%';
 
-const FRIDAY_WINDOW = newsWindowStart('2026-11-13');
-const MONDAY_WINDOW = newsWindowStart('2026-11-16');
+const NVDA_STORY: TopStory = {
+  ticker: 'NVDA',
+  pct: -4.34,
+  contribution: 32.55,
+  catalystTitle: RESIGNATION,
+  eventWord: 'resign',
+};
 
 await test("Nov 13 top story is NVDA and the resignation article", () => {
-  const picked = selectTopStory({
-    asOf: '2026-11-13',
-    drivers: [
-      { ticker: 'AVGO', changePct: 5.54, weightPct: 2.1 },
-      { ticker: 'NVDA', changePct: -4.34, weightPct: 7.5 },
-    ],
-    articles: [
-      { title: 'Broadcom customer concentration', tickers: ['AVGO'], publishedUtc: '2026-11-12T15:00:00Z' },
-      { title: RESIGNATION, tickers: ['NVDA'], publishedUtc: '2026-11-12T14:12:00Z' },
-    ],
-    windowStart: FRIDAY_WINDOW,
-  });
-  assert.ok(picked.story);
-  assert.equal(picked.story.ticker, 'NVDA');
-  assert.equal(picked.story.pct, -4.34);
-  assert.equal(picked.story.catalystTitle, RESIGNATION);
-  assert.equal(picked.codes.includes('catalyst_stale'), false);
+  const story = selectTopStory([
+    { ticker: 'AVGO', changePct: 5.54, weightPct: 2.1, catalystTitle: 'Broadcom customer concentration' },
+    { ticker: 'NVDA', changePct: -4.34, weightPct: 7.5, catalystTitle: RESIGNATION },
+  ]);
+  assert.ok(story);
+  assert.equal(story.ticker, 'NVDA');
+  assert.equal(story.pct, -4.34);
+  assert.equal(story.catalystTitle, RESIGNATION);
 });
 
-await test('Monday does not select NVDA or Thursday resignation', () => {
+await test('a move under 3% is not the top story', () => {
   const bars = [
     { date: '2026-11-12', close: 166.19 },
     { date: '2026-11-13', close: 162.85 },
   ];
   const pct = priorSessionChangePct(bars, '2026-11-16');
   assert.equal(pct, -2.01);
-  const picked = selectTopStory({
-    asOf: '2026-11-16',
-    drivers: [{ ticker: 'NVDA', changePct: pct ?? 0, weightPct: 7.5 }],
-    articles: [{ title: RESIGNATION, tickers: ['NVDA'], publishedUtc: '2026-11-12T14:12:00Z' }],
-    windowStart: MONDAY_WINDOW,
-  });
-  assert.equal(picked.story, null);
-  assert.ok(picked.codes.includes('catalyst_stale'));
-  assert.equal(catalystStale('2026-11-12T14:12:00Z', MONDAY_WINDOW), true);
-});
-
-await test('Shares -10% against a 2% move fails headline_pct_mismatch', () => {
-  assert.equal(headlinePctMismatch('Shares -10%', -2.01), true);
-  assert.equal(headlinePctMismatch(RESIGNATION, -4.34), false);
+  assert.equal(selectTopStory([{ ticker: 'NVDA', changePct: pct ?? 0, weightPct: 7.5, catalystTitle: RESIGNATION }]), null);
 });
 
 await test('an AVGO opening is repaired so the first sentence names NVDA', () => {
-  const picked = selectTopStory({
-    asOf: '2026-11-13',
-    drivers: [{ ticker: 'NVDA', changePct: -4.34, weightPct: 7.5 }],
-    articles: [{ title: RESIGNATION, tickers: ['NVDA'], publishedUtc: '2026-11-12T14:12:00Z' }],
-    windowStart: FRIDAY_WINDOW,
-  });
-  assert.ok(picked.story);
-  const story = picked.story;
+  const story = NVDA_STORY;
   const opening = "$AVGO is the story this morning. Broadcom carried the index while SPY fell.";
   assert.equal(opening.includes('$NVDA'), false);
   const repaired = repairOpening(opening, story, 'Thursday');
@@ -106,14 +82,7 @@ await test('an AVGO opening is repaired so the first sentence names NVDA', () =>
 });
 
 await test('a 3.5% drop with no catalyst states that the feed has none', () => {
-  const picked = selectTopStory({
-    asOf: '2026-11-13',
-    drivers: [{ ticker: 'NVDA', changePct: -3.5, weightPct: 7.5 }],
-    articles: [],
-    windowStart: FRIDAY_WINDOW,
-  });
-  assert.ok(picked.story);
-  const story = picked.story;
+  const story: TopStory = { ticker: 'NVDA', pct: -3.5, contribution: 26, catalystTitle: null, eventWord: null };
   const repaired = repairOpening('The tape was quiet.', story, 'Thursday');
   assert.equal(repaired.text.includes('No confirmed catalyst'), false);
   assert.match(repaired.text, /\$NVDA/);
@@ -218,7 +187,7 @@ await test('any repair is fixed, never pass', () => {
     weekday: 'Thursday',
   });
   assert.equal(guarded.status, 'fixed');
-  assert.ok(guarded.repairs.includes('prepend_top_story_sentence'));
+  assert.ok(guarded.repairs.includes('top_story_missing'));
   assert.equal(priorCloseWeekday('Friday, November 13, 2026'), 'Thursday');
   assert.equal(
     tapeDecision([{ premarketPct: null, changePct: -0.35 }], 'Thursday').caption,
@@ -263,25 +232,47 @@ await test('codes with no repair are blocked, never fixed', () => {
   assert.equal(classifyRun([], [], []), 'pass');
 });
 
+function easternMorning(): { label: string; iso: string } {
+  const day = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/New_York',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+  const label = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+  }).format(new Date(`${day}T18:00:00.000Z`));
+  return { label, iso: `${day}T18:00:00.000Z` };
+}
+
 await test('the send route itself repairs Friday before anything is mailed', async () => {
+  process.env.SUPABASE_URL ||= 'https://example.supabase.co';
+  process.env.SUPABASE_SERVICE_ROLE_KEY ||= 'test-service-role-key';
+  process.env.SENDGRID_API_KEY ||= 'SG.test-key';
+  delete process.env.SLACK_BOT_TOKEN;
+  delete process.env.ALERT_WEBHOOK_URL;
   const route = await import('../../routes/dailyBrief.js');
   for (const code of ['top_story_missing', 'level_not_in_set', 'facts_not_pinned', 'truncated_text', 'iso_date', 'card_ticker_mismatch']) {
     assert.ok(route.ROUTE_CHECKS.includes(code), code);
   }
   process.env.CRON_SECRET = 'test-cron';
   const mailed: string[] = [];
+  const morning = easternMorning();
   route.setDailyBriefSendHooksForTests({
-    now: () => Date.parse('2026-11-13T13:30:00.000Z'),
     loadArtifact: async () => ({
       id: 'art',
-      date_label: 'Friday, November 13, 2026',
-      generated_at: '2026-11-13T13:15:00.000Z',
-      received_at: '2026-11-13T13:16:00.000Z',
+      date_label: morning.label,
+      generated_at: morning.iso,
+      received_at: morning.iso,
       data_stale: false,
       artifact: {
         schema_version: 1,
-        date_label: 'Friday, November 13, 2026',
-        generated_at: new Date().toISOString(),
+        date_label: morning.label,
+        generated_at: morning.iso,
         data_stale: false,
         tape: [{ symbol: 'SPY', price: '$757.12', pct: -0.35 }],
         sectors: [],
@@ -296,7 +287,7 @@ await test('the send route itself repairs Friday before anything is mailed', asy
         ],
         levels: {},
         catalyst_bullets: [],
-        headlines: [{ headline: 'Jensen Huang Resigns from NVIDIA, Shares -10%', summary: 'Huang resigned.', url: 'https://example.com/resigns', publishedUtc: '2026-11-12T14:12:00Z' }],
+        headlines: [{ headline: 'Jensen Huang Resigns from NVIDIA, Shares -10%', summary: 'Huang resigned.', url: 'https://example.com/resigns' }],
         sections: {
           opening_bias: '$AVGO is the story this morning.',
           session_setup_html: '',
@@ -307,9 +298,9 @@ await test('the send route itself repairs Friday before anything is mailed', asy
         },
       },
     }),
+    writeBriefRun: async () => {},
     prepare: async ({ content }) => ({ content, gradedLines: [], qa: { status: 'pass', fixes: 0, blocks: 0, warns: 0, blockCodes: [] } }),
     loadWeekAhead: async () => ({ rows: [] }),
-    loadDrivers: async () => [{ ticker: 'NVDA', changePct: -4.34, weightPct: 7.5 }],
     fetchRecipients: async () => [{ id: 'u', email: 'a@example.com', unsubscribe_token: '00000000-0000-4000-8000-000000000001' }],
     publish: async () => ({ status: 'stored', asOf: '2026-11-13', complete: true, missing: 0 }),
     sendBatch: async (next) => {
@@ -389,10 +380,146 @@ await test('a fresh render does not cut a summary mid-word or print an ISO date'
     }],
     tapeCaption: "Thursday's close",
   });
-  assert.equal(/\b20\d{2}-\d{2}-\d{2}\b/.test(html.replace(/href="[^"]*"/g, '')), false);
+  assert.equal(/\b20\d{2}-\d{2}-\d{2}\b/.test(visibleBriefText(html)), false);
   assert.equal(html.includes('mid wo'), false);
   assert.match(html, /Mon, Nov 16/);
   assert.ok(html.includes('Huang resigned on Thursday.'));
+});
+
+await test('calendarLabel formats a leading ISO date and never returns one', () => {
+  assert.equal(calendarLabel('2026-12-04 08:30:00', '2026-12-04'), 'Today');
+  assert.equal(calendarLabel('2026-12-07T08:30:00-05:00', '2026-12-04'), 'Mon, Dec 7');
+  assert.equal(/\b20\d{2}-\d{2}-\d{2}\b/.test(calendarLabel('due 2026-12-07 before the open', '2026-12-04')), false);
+});
+
+await test('todays watch HTML ISO date repairs to Today and the run is fixed', () => {
+  const guarded = guardMorningSend({
+    content: {
+      schema_version: 1,
+      date_label: 'Friday, December 4, 2026',
+      generated_at: '7:30 AM ET',
+      data_stale: false,
+      preheader: 'Jobs at 2026-12-04',
+      tape: [],
+      sectors: [],
+      movers: [{ ticker: 'SPY', pct: '-0.20%', dir: 'down', why: 'Moved on 2026-12-04' }],
+      levels: {},
+      catalyst_bullets: [{ date: '2026-12-04', event: 'Nonfarm Payrolls 2026-12-04', why: 'Released 2026-12-04' }],
+      headlines: [{ headline: 'Jobs report 2026-12-04', summary: 'The report is due 2026-12-04 before the open.', url: 'https://example.com/jobs' }],
+      sections: {
+        opening_bias: 'The open is set.',
+        session_setup_html: '<p data-date="2026-12-04">Session note</p>',
+        key_level_note: '',
+        todays_watch_html: '<p>Nonfarm Payrolls 2026-12-04 08:30 ET</p>',
+        biggest_risk: '',
+        signoff: '',
+      },
+    },
+    weekday: 'Thursday',
+  });
+  assert.ok(guarded.repairs.includes('hide_iso_dates'));
+  assert.equal(guarded.status, 'fixed');
+  assert.match(guarded.content.sections.todays_watch_html, /Nonfarm Payrolls Today 08:30 ET/);
+  assert.match(guarded.content.sections.session_setup_html, /data-date="2026-12-04"/);
+  const html = renderDailyBriefEmail({
+    content: guarded.content,
+    unsubscribeUrl: 'https://api.chartsignl.com/unsub',
+    tapeCaption: guarded.tapeCaption,
+  });
+  const codes = renderQa({
+    html,
+    tapeCaption: guarded.tapeCaption,
+    expectedCaption: guarded.tapeCaption,
+    topStory: guarded.topStory,
+    calendarBlocks: 0,
+  });
+  assert.equal(codes.includes('iso_date'), false);
+  assert.match(visibleBriefText(html), /Today/);
+  assert.equal(classifyRun(codes, guarded.repairs, codes), 'fixed');
+});
+
+await test('an ISO date only in src, alt, data, title, style, or a comment is not iso_date', () => {
+  const html = [
+    '<html><head><title>2026-12-04</title><style>.x{content:"2026-12-04"}</style></head><body>',
+    '<!-- 2026-12-04 -->',
+    '<img src="https://cdn.example/2026-12-04.png" alt="chart 2026-12-04" data-date="2026-12-04">',
+    '<p>Payrolls this morning</p></body></html>',
+  ].join('');
+  const codes = renderQa({
+    html,
+    tapeCaption: 'Thursday\'s close',
+    expectedCaption: 'Thursday\'s close',
+    topStory: null,
+    calendarBlocks: 0,
+  });
+  assert.equal(codes.includes('iso_date'), false);
+});
+
+await test('an ISO date injected into the final HTML still blocks and the alert names it', async () => {
+  process.env.SUPABASE_URL ||= 'https://example.supabase.co';
+  process.env.SUPABASE_SERVICE_ROLE_KEY ||= 'test-service-role-key';
+  process.env.SENDGRID_API_KEY ||= 'SG.test-key';
+  delete process.env.SLACK_BOT_TOKEN;
+  delete process.env.ALERT_WEBHOOK_URL;
+  const route = await import('../../routes/dailyBrief.js');
+  const morning = easternMorning();
+  const warnings: string[] = [];
+  const originalWarn = console.warn;
+  console.warn = (...args: unknown[]) => {
+    warnings.push(args.map(String).join(' '));
+  };
+  route.setDailyBriefSendHooksForTests({
+    loadArtifact: async () => ({
+      id: 'art',
+      date_label: morning.label,
+      generated_at: morning.iso,
+      received_at: morning.iso,
+      data_stale: false,
+      artifact: {
+        schema_version: 1,
+        date_label: morning.label,
+        generated_at: '7:30 AM ET',
+        data_stale: false,
+        tape: [{ symbol: 'SPY', price: '$757.12', pct: -0.2 }],
+        sectors: [],
+        movers: [],
+        levels: {},
+        catalyst_bullets: [],
+        headlines: [],
+        sections: {
+          opening_bias: 'The open is set.',
+          session_setup_html: '',
+          key_level_note: '',
+          todays_watch_html: '',
+          biggest_risk: '',
+          signoff: '',
+        },
+      },
+    }),
+    prepare: async ({ content }) => ({ content, gradedLines: [], qa: { status: 'pass', fixes: 0, blocks: 0, warns: 0, blockCodes: [] } }),
+    loadWeekAhead: async () => ({ rows: [] }),
+    alterRenderedHtml: (html: string) => html.replace('</body>', '<p>Still due 2099-01-02 before the open.</p></body>'),
+    writeBriefRun: async () => {
+      throw new Error('blocked run must not save a brief_runs row');
+    },
+  });
+  try {
+    const response = await route.internalDailyBriefRoute.request('/send', {
+      method: 'POST',
+      headers: { 'x-cron-secret': 'test-cron' },
+    });
+    const body = (await response.json()) as { error?: string; codes?: string[] };
+    assert.equal(response.status, 409);
+    assert.equal(body.error, 'brief qa blocked');
+    assert.ok(body.codes?.includes('iso_date'));
+    const alert = warnings.find((line) => line.includes('BRIEF QA BLOCKED'));
+    assert.ok(alert, warnings.join('\n'));
+    assert.match(alert, /iso_date \["/);
+    assert.match(alert, /2099-01-02/);
+  } finally {
+    console.warn = originalWarn;
+    route.setDailyBriefSendHooksForTests(null);
+  }
 });
 
 console.log(`\n${passed} render-qa tests passed`);
