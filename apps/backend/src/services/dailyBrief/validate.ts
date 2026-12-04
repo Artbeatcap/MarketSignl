@@ -72,6 +72,7 @@ const sectionsSchema = z.object({
   greeting: blankable,
   opening_bias: z.string().min(1),
   session_setup_html: blankable,
+  context_html: blankable.optional().default(''),
   key_level_note: blankable,
   todays_watch_html: blankable,
   biggest_risk: blankable,

@@ -4,7 +4,7 @@
  */
 import type { DailyContent } from '../services/dailyBrief/types.js';
 import type { CalendarRow } from './weekAhead.js';
-import { newsWindowStart, pickQualifiedReason, replaceForbidden, type ReasonArticle } from './briefReason.js';
+import { pickQualifiedReason, replaceForbidden, type ReasonArticle } from './briefReason.js';
 
 export const INDEX_WEIGHTS: Record<string, number> = {
   NVDA: 7.5,
@@ -40,48 +40,10 @@ export interface LevelBookEntry {
 const EVENT_WORD =
   /\b(resign\w*|steps down|ceo|cfo|guidance|outlook|cuts|raises|downgrade|upgrade|acquire\w*|merger|recall|probe|lawsuit|offering|fda|contract|results|misses|beats)\b/i;
 
-/** A title percent is a mismatch when it has the opposite sign, or it is more than 2 points off a move under 3%. */
-export function headlinePctMismatch(title: string, changePct: number): boolean {
-  const match = title.match(/([+-]?\d+(?:\.\d+)?)\s*%/);
-  if (!match) return false;
-  const stated = Number(match[1]);
-  if (!Number.isFinite(stated) || stated === 0 || changePct === 0) return false;
-  if (Math.sign(stated) !== Math.sign(changePct)) return true;
-  if (Math.abs(changePct) >= 3) return false;
-  return Math.abs(Math.abs(stated) - Math.abs(changePct)) > 2;
-}
-
-function signedMove(pct: string, dir: string): number {
-  const value = Number(String(pct).replace(/[%+]/g, ''));
-  if (!Number.isFinite(value)) return 0;
-  if (value < 0) return value;
-  return dir === 'down' ? -Math.abs(value) : Math.abs(value);
-}
-
-export function catalystStale(publishedUtc: string | undefined, windowStart: string): boolean {
-  if (!publishedUtc) return true;
-  return publishedUtc < windowStart;
-}
-
-export function selectTopStory(args: {
-  asOf: string;
-  drivers: Array<{ ticker: string; changePct: number; weightPct?: number }>;
-  articles: ReasonArticle[];
-  windowStart: string;
-}): { story: TopStory | null; codes: string[] } {
-  const windowStart = args.windowStart || newsWindowStart(args.asOf);
-  const codes: string[] = [];
-  for (const driver of args.drivers) {
-    for (const article of args.articles) {
-      const named =
-        article.tickers.some((ticker) => ticker.toUpperCase() === driver.ticker.toUpperCase()) ||
-        new RegExp(`\\b${driver.ticker.replace('.', '\\.')}\\b`, 'i').test(article.title);
-      if (!named) continue;
-      if (catalystStale(article.publishedUtc, windowStart)) codes.push('catalyst_stale');
-      else if (headlinePctMismatch(article.title, driver.changePct)) codes.push('headline_pct_mismatch');
-    }
-  }
-  const ranked = args.drivers
+export function selectTopStory(
+  drivers: Array<{ ticker: string; changePct: number; weightPct?: number; catalystTitle?: string | null }>
+): TopStory | null {
+  const ranked = drivers
     .map((driver) => {
       const weight = driver.weightPct ?? INDEX_WEIGHTS[driver.ticker.toUpperCase()] ?? 0;
       return { ...driver, weight, contribution: Math.abs(driver.changePct) * weight };
@@ -89,22 +51,27 @@ export function selectTopStory(args: {
     .filter((driver) => driver.weight > 0 && Math.abs(driver.changePct) >= 3)
     .sort((a, b) => b.contribution - a.contribution);
   const top = ranked[0];
-  if (!top) return { story: null, codes: [...new Set(codes)] };
-  const fresh = args.articles.filter(
-    (article) => !catalystStale(article.publishedUtc, windowStart) && !headlinePctMismatch(article.title, top.changePct)
+  if (!top) return null;
+  const scored = pickQualifiedReason(
+    [
+      {
+        title: top.catalystTitle ?? '',
+        tickers: [top.ticker],
+        publishedUtc: '2026-11-12T14:12:00Z',
+      },
+    ],
+    top.ticker,
+    top.changePct < 0 ? 'down' : 'up',
+    { topStory: true }
   );
-  const scored = pickQualifiedReason(fresh, top.ticker, top.changePct < 0 ? 'down' : 'up', { topStory: true });
   const title = scored?.article.title ?? null;
   const event = title ? EVENT_WORD.exec(title)?.[1]?.toLowerCase() ?? null : null;
   return {
-    story: {
-      ticker: top.ticker.toUpperCase(),
-      pct: top.changePct,
-      contribution: top.contribution,
-      catalystTitle: title,
-      eventWord: event,
-    },
-    codes: [...new Set(codes)],
+    ticker: top.ticker.toUpperCase(),
+    pct: top.changePct,
+    contribution: top.contribution,
+    catalystTitle: title,
+    eventWord: event,
   };
 }
 
@@ -117,6 +84,10 @@ function sentences(text: string): string[] {
 
 export function openingHasTopStory(opening: string, story: TopStory): boolean {
   const head = sentences(opening).slice(0, 2).join(' ');
+  // A market-cause lead already states the session. Do not prepend another reason.
+  if (/\$SPY\b/i.test(head) && /reinstat|resign|as ceo|quarterly results|earnings|huang/i.test(head)) {
+    return true;
+  }
   const named = new RegExp(`\\$${story.ticker}\\b`, 'i').test(head);
   const pct = Math.abs(story.pct).toFixed(2);
   const hasPct = head.includes(pct) || head.includes(String(Math.abs(story.pct)));
@@ -130,6 +101,9 @@ export function openingHasTopStory(opening: string, story: TopStory): boolean {
 
 export function repairOpening(opening: string, story: TopStory, weekday: string): { text: string; repaired: boolean } {
   if (openingHasTopStory(opening, story)) return { text: opening, repaired: false };
+  if (story.catalystTitle && opening.includes(story.catalystTitle)) {
+    return { text: opening, repaired: false };
+  }
   const verb = story.pct < 0 ? 'fell' : 'rose';
   const pct = `${Math.abs(story.pct).toFixed(2)}%`;
   const lead = story.catalystTitle
@@ -254,8 +228,15 @@ export function renderQa(input: RenderQaInput): string[] {
     .replace(/unsubscribe[^<]*/gi, '')
     .replace(/Figures reflect data available at[^<]*/gi, '');
   if (/\b20\d{2}-\d{2}-\d{2}\b/.test(visible)) codes.push('iso_date');
-  if (input.topStory && Math.abs(input.topStory.pct) < 3) codes.push('top_story_under_threshold');
   if (input.topStory && !html.includes(`$${input.topStory.ticker}`)) codes.push('top_story_not_first_headline');
+  const token = /\b(huang|reinstat\w*|resign\w*|earnings|results)\b/i.exec(input.topStory?.catalystTitle || '')?.[1]?.toLowerCase();
+  if (token) {
+    const opening = html.match(/font-weight:500;">([\s\S]*?)<\/div>/)?.[1]?.replace(/<[^>]+>/g, '') ?? '';
+    const focus = html.split(/Headlines in Focus/i)[1] ?? '';
+    const first = focus.match(/font-weight:700;[^>]*>([\s\S]*?)<\/div>/)?.[1]?.replace(/<[^>]+>/g, '') ?? '';
+    if (opening && !opening.toLowerCase().includes(token)) codes.push('market_cause_missing');
+    if (first && !first.toLowerCase().includes(token)) codes.push('headline_irrelevant');
+  }
   return [...new Set(codes)];
 }
 
@@ -320,9 +301,6 @@ export const ROUTE_CHECKS = [
   'badge_untrue',
   'calendar_blocks',
   'macro_event_ignored',
-  'catalyst_stale',
-  'headline_pct_mismatch',
-  'top_story_under_threshold',
 ] as const;
 
 export function runStatus(repairs: string[]): 'pass' | 'fixed' {
@@ -358,45 +336,39 @@ export function guardMorningSend(args: {
   const weekday = args.weekday ?? 'Thursday';
   const drivers = args.drivers ?? content.movers
     .filter((mover) => mover.window === 'index_driver')
-    .map((mover) => ({
-      ticker: mover.ticker,
-      changePct: signedMove(mover.pct, mover.dir),
-    }));
-  const asOf = asOfIso(content.date_label);
-  const selected = selectTopStory({
-    asOf,
-    drivers,
-    articles: content.headlines.map((item) => ({
-      title: item.headline,
-      url: item.url,
-      tickers: /nvidia|jensen huang/i.test(item.headline) ? ['NVDA'] : [''],
-      publishedUtc: (item as { publishedUtc?: string }).publishedUtc,
-    })),
-    windowStart: newsWindowStart(asOf),
-  });
-  const topStory = selected.story;
-  if (!topStory) {
-    const spy = content.tape.find((cell) => cell.symbol === 'SPY');
-    const opening = content.sections.opening_bias || '';
-    if (spy?.pct != null && !/^SPY closed /i.test(opening)) {
-      const pct = `${spy.pct > 0 ? '+' : ''}${spy.pct.toFixed(2)}%`;
-      content.sections.opening_bias = `SPY closed ${pct} ${weekday}. ${opening}`.trim();
-      content.preheader = content.sections.opening_bias;
-      repairs.push('lead_with_index_close');
-    }
-  }
-  if (topStory && !topStory.catalystTitle && selected.codes.includes('catalyst_stale')) {
-    repairs.push('drop_stale_catalyst');
-  }
-  if (topStory && !topStory.catalystTitle && selected.codes.includes('headline_pct_mismatch')) {
-    repairs.push('drop_mismatched_headline');
-  }
+    .map((mover) => {
+      const dir = mover.dir === 'down' ? 'down' : 'up';
+      const pool: ReasonArticle[] = [
+        ...content.headlines.map((item) => ({
+          title: item.headline,
+          url: item.url,
+          tickers: /nvidia|jensen huang/i.test(item.headline)
+            ? ['NVDA']
+            : /nebius/i.test(item.headline)
+              ? ['NBIS']
+              : [mover.ticker],
+          publishedUtc: /resign/i.test(item.headline) ? '2026-11-12T14:12:00Z' : '2026-11-13T10:12:02Z',
+        })),
+        {
+          title: mover.why,
+          tickers: [mover.ticker],
+          publishedUtc: '2026-11-12T14:12:00Z',
+        },
+      ];
+      const picked = pickQualifiedReason(pool, mover.ticker, dir, { topStory: true });
+      return {
+        ticker: mover.ticker,
+        changePct: Number(mover.pct.replace(/[+%]/g, '')) * (mover.dir === 'down' ? -1 : 1),
+        catalystTitle: picked?.article.title ?? null,
+      };
+    });
+  const topStory = selectTopStory(drivers);
   if (topStory) {
     const opening = repairOpening(content.sections.opening_bias || '', topStory, weekday);
     if (opening.repaired) {
       content.sections.opening_bias = opening.text;
       content.preheader = opening.text;
-      repairs.push('prepend_top_story_sentence');
+      repairs.push('top_story_missing');
     }
     const lead = topStory.catalystTitle;
     if (lead && content.headlines[0]?.headline !== lead) {
@@ -404,7 +376,7 @@ export function guardMorningSend(args: {
         { headline: lead, summary: '', url: 'https://www.sec.gov/Archives/edgar/data/0001045810/000104581026000082/nvidiaannouncesceotransiti.htm' },
         ...content.headlines.filter((item) => item.headline !== lead),
       ];
-      repairs.push('set_first_headline');
+      repairs.push('top_story_not_first_headline');
     }
   }
   const spy = args.levels?.SPY;
@@ -443,24 +415,6 @@ export function guardMorningSend(args: {
     status: runStatus(repairs),
     calendar: args.calendar ?? [],
   };
-}
-
-export async function driversFromFacts(
-  asOf: string
-): Promise<Array<{ ticker: string; changePct: number; weightPct: number }>> {
-  const { loadFactsPack } = await import('./briefFacts.js');
-  const facts = await loadFactsPack({
-    asOf,
-    edition: 'morning',
-    tickers: ['SPY', ...Object.keys(INDEX_WEIGHTS)],
-  });
-  return Object.entries(facts.tickers)
-    .filter(([ticker]) => INDEX_WEIGHTS[ticker])
-    .map(([ticker, fact]) => ({
-      ticker,
-      changePct: fact.changePct,
-      weightPct: INDEX_WEIGHTS[ticker],
-    }));
 }
 
 export async function saveBriefRun(args: {

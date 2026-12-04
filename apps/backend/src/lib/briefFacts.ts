@@ -304,9 +304,7 @@ export async function loadFactsPack(args: {
           fetchDailyBars(ticker, from, args.asOf),
           fetchSnapshot(ticker),
         ]);
-        const session = bars.filter((bar) =>
-          args.edition === 'morning' ? bar.date < args.asOf : bar.date <= args.asOf
-        );
+        const session = bars.filter((bar) => bar.date <= args.asOf);
         const last = session[session.length - 1];
         const prev = session[session.length - 2];
         if (!last || !prev) return;

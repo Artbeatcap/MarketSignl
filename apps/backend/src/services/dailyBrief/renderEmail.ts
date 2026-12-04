@@ -157,7 +157,7 @@ function renderMovers(content: DailyContent, _brand: DailyBrand): string {
   const cards = visible
     .map((m) => {
       const pctColor = m.dir === 'down' ? '#EF4444' : '#10B981';
-      const whyText = replaceForbidden(m.why || '').replace(/No confirmed catalyst in our feed\.?/gi, '').trim();
+      const whyText = replaceForbidden(m.why || '').replace(/No confirmed catalyst in our feed\\.?/gi, '').trim();
       const flowDriven = whyText === NO_CATALYST;
       const whyColor = flowDriven ? '#9aa6b5' : '#4a586b';
       const name = m.companyName
@@ -463,6 +463,16 @@ export function renderDailyBriefEmail(options: RenderEmailOptions): string {
         </tr>`
     : '';
 
+  const contextSection = content.sections.context_html
+    ? `
+        <tr>
+          <td class="px" style="padding-top:26px;">
+            <div class="sec-title" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;border-bottom:2px solid #eef1f6;padding-bottom:8px;margin-bottom:14px;">Context</div>
+            <div class="body-text" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">${content.sections.context_html}</div>
+          </td>
+        </tr>`
+    : '';
+
   const biggestRisk = content.sections.biggest_risk
     ? `
         <tr>
@@ -527,6 +537,7 @@ export function renderDailyBriefEmail(options: RenderEmailOptions): string {
         </tr>
         ${renderPriorLevels(options.priorLevels)}
         ${sessionSetup}
+        ${contextSection}
         ${renderSectors(content, brand)}
         ${renderMovers(content, brand)}
         ${renderLevels(content, brand)}
