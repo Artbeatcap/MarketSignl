@@ -27,7 +27,7 @@ import { buildThisWeekBlock, ATLAS_HARD_RULE, ATLAS_CALENDAR_OUTPUT_RULES } from
 import { refreshEarningsCalendar } from '../lib/earningsCalendarRefresh.js';
 import { unsubscribeByToken } from '../lib/newsletter.js';
 import { buildLiveAtlasPrompt, flagStalePrompt, prepareDailyContent } from '../lib/briefQaLive.js';
-import { classifyRun, guardMorningSend, priorCloseWeekday, renderQa, ROUTE_CHECKS, saveBriefRun } from '../lib/briefRenderQa.js';
+import { classifyRun, formatQaCodes, guardMorningSend, priorCloseWeekday, renderQa, ROUTE_CHECKS, saveBriefRun } from '../lib/briefRenderQa.js';
 import { toShortBrief } from '../lib/briefCompleteness.js';
 export { ROUTE_CHECKS };
 import { supabaseBriefDb } from '../services/dailyBrief/briefStore.js';
@@ -60,6 +60,10 @@ type SendHooks = {
   sendBatch?: typeof sendBatchInBackground;
   sendTest?: typeof sendTestEmail;
   loadWeekAhead?: () => Promise<{ rows: Awaited<ReturnType<typeof loadWeekAhead>>['rows'] }>;
+  /** Test-only. Keeps saveBriefRun off the production brief_runs table. */
+  writeBriefRun?: (path: string, body: string) => Promise<void>;
+  /** Test-only. Rewrites the rendered HTML after the guard and before renderQa. */
+  alterRenderedHtml?: (html: string) => string;
 };
 
 let sendHooks: SendHooks | null = null;
@@ -202,7 +206,7 @@ internalDailyBriefRoute.post('/send', async (c) => {
     : await loadWeekAhead();
   const calendar = weekAhead.rows;
 
-  const previewHtml = renderDailyBriefEmail({
+  const renderedHtml = renderDailyBriefEmail({
     content,
     preheader: content.preheader || buildPreheader(content),
     unsubscribeUrl: placeholderUnsub,
@@ -210,6 +214,7 @@ internalDailyBriefRoute.post('/send', async (c) => {
     priorLevels: prepared.gradedLines,
     tapeCaption: guarded.tapeCaption,
   });
+  const previewHtml = sendHooks?.alterRenderedHtml ? sendHooks.alterRenderedHtml(renderedHtml) : renderedHtml;
   const renderCodes = renderQa({
     html: previewHtml,
     tapeCaption: guarded.tapeCaption,
@@ -224,12 +229,18 @@ internalDailyBriefRoute.post('/send', async (c) => {
     : skeleton
       ? 'pass'
       : classifyRun(renderCodes, guarded.repairs, renderCodes);
+  const blockedCodes = [...hardRender, ...draftBlocks];
+  console.log(JSON.stringify({ event: 'brief_qa', asOf: content.date_label, edition: 'morning', status: renderStatus, blocks: renderStatus === 'blocked' ? renderCodes.length : 0, blocksBeforeRepair: renderCodes.length, repairs: guarded.repairs }));
+  console.log(JSON.stringify({ event: 'render_qa', status: renderCodes.length ? 'blocked' : 'pass', repairs: guarded.repairs, codes: renderCodes, isoDateSnippets: renderCodes.isoDateSnippets }));
+  if (renderCodes.isoDateSnippets.length) {
+    console.error(JSON.stringify({ event: 'iso_date', field: null, snippets: renderCodes.isoDateSnippets }));
+  }
   // A blocked render does not go out, including a skeleton brief.
   if (!dryRun && renderStatus === 'blocked') {
     await postDailyBriefAlert(
-      `BRIEF QA BLOCKED morning ${content.date_label}\ncodes: ${[...hardRender, ...draftBlocks].join(', ') || 'none'}`
+      `BRIEF QA BLOCKED morning ${content.date_label}\ncodes: ${formatQaCodes(blockedCodes, renderCodes.isoDateSnippets)}`
     );
-    return c.json({ success: false, error: 'brief qa blocked', skipped: true, held: true, codes: [...hardRender, ...draftBlocks] }, 409);
+    return c.json({ success: false, error: 'brief qa blocked', skipped: true, held: true, codes: blockedCodes }, 409);
   }
   let outbound = content;
   if (outbound !== content) {
@@ -240,7 +251,7 @@ internalDailyBriefRoute.post('/send', async (c) => {
   }
   if (!skeleton && outbound !== content) {
     await postDailyBriefAlert(
-      `BRIEF QA BLOCKED morning ${content.date_label}\nrepairs: ${guarded.repairs.join(', ') || 'none'}\ncodes: ${renderCodes.join(', ')}`
+      `BRIEF QA BLOCKED morning ${content.date_label}\nrepairs: ${guarded.repairs.join(', ') || 'none'}\ncodes: ${formatQaCodes(renderCodes, renderCodes.isoDateSnippets)}`
     );
   }
   const html =
@@ -254,8 +265,6 @@ internalDailyBriefRoute.post('/send', async (c) => {
           priorLevels: prepared.gradedLines,
           tapeCaption: guarded.tapeCaption,
         });
-  console.log(JSON.stringify({ event: 'brief_qa', asOf: content.date_label, edition: 'morning', status: renderStatus, blocks: renderStatus === 'blocked' ? renderCodes.length : 0, blocksBeforeRepair: renderCodes.length, repairs: guarded.repairs }));
-  console.log(JSON.stringify({ event: 'render_qa', status: renderCodes.length ? 'blocked' : 'pass', repairs: [], codes: renderCodes }));
   if (skeleton) {
     const line = (storedContent as { slack_line?: string }).slack_line || 'BRIEF pass';
     await postDailyBriefAlert(line);
@@ -265,6 +274,7 @@ internalDailyBriefRoute.post('/send', async (c) => {
     edition: 'morning',
     payload: { content: outbound, qa: prepared.qa, render: renderCodes, repairs: guarded.repairs },
     alert: async (subject, body) => postDailyBriefAlert(`${subject}\n${body}`),
+    write: sendHooks?.writeBriefRun,
   });
 
   if (dryRun) {
