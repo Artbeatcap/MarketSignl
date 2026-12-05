@@ -904,9 +904,7 @@ function draftFromDaily(content: DailyContent): BriefDraft {
     biggest_risk: content.sections.biggest_risk ?? '',
     signoff: content.sections.signoff ?? '',
   };
-  content.movers.forEach((mover, index) => {
-    fields[`mover:${index}`] = mover.why || '';
-  });
+  // Mover cards are written and gated by the builder; the model rewrite never touches them.
   return {
     fields,
     headlines: content.headlines,
