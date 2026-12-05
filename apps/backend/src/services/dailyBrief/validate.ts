@@ -95,7 +95,7 @@ export const dailyContentSchema = z.object({
   scenarios: z.preprocess((value) => (value == null ? undefined : value), z.array(scenarioSchema).optional().default([])),
   promptVersion: z.preprocess((value) => (value == null ? undefined : value), z.string().optional()),
   gate_block_codes: z.preprocess((value) => (value == null ? undefined : value), z.array(z.string()).optional()),
-  assembly: z.string().optional(),
+  assembly: z.enum(['full', 'partial', 'skeleton']).optional(),
   section_outcomes: z.array(z.object({ section: z.string(), outcome: z.string() })).optional(),
   brief_sources: z.record(z.unknown()).optional(),
   sections: sectionsSchema,

@@ -28,7 +28,6 @@ import { refreshEarningsCalendar } from '../lib/earningsCalendarRefresh.js';
 import { unsubscribeByToken } from '../lib/newsletter.js';
 import { buildLiveAtlasPrompt, flagStalePrompt, prepareDailyContent } from '../lib/briefQaLive.js';
 import { classifyRun, formatQaCodes, guardMorningSend, priorCloseWeekday, renderQa, ROUTE_CHECKS, saveBriefRun } from '../lib/briefRenderQa.js';
-import { toShortBrief } from '../lib/briefCompleteness.js';
 export { ROUTE_CHECKS };
 import { supabaseBriefDb } from '../services/dailyBrief/briefStore.js';
 import { publishGatedBrief, type PublishResult } from '../services/dailyBrief/publish.js';
@@ -42,6 +41,25 @@ import { easternDay } from '../services/dailyBrief/easternDay.js';
 import { checkDailyBriefReceipts } from '../services/dailyBrief/receipts.js';
 import { registerPublicBriefRoutes } from '../services/dailyBrief/publicRead.js';
 import type { DailyContent, StoredDailyBrief } from '../services/dailyBrief/types.js';
+
+/** Flip to false to hold a brief whose every section fell back to the skeleton. */
+export const SEND_SKELETON_ONLY = true;
+
+export function briefPassLine(content: { section_outcomes?: Array<{ section: string; outcome: string }> }): string {
+  const rows = content.section_outcomes ?? [];
+  const written = rows.filter((row) => row.outcome === 'model' || row.outcome === 'model after repair');
+  if (rows.length > 0 && written.length === rows.length) {
+    return `BRIEF pass (full ${written.length}/${rows.length})`;
+  }
+  const fallen = rows
+    .filter((row) => row.outcome.startsWith('skeleton'))
+    .map((row) => {
+      const reason = row.outcome.replace(/^skeleton:?\s*/, '');
+      return reason ? `${row.section} skeleton ${reason}` : `${row.section} skeleton`;
+    });
+  const detail = fallen.length ? `: ${fallen.join(', ')}` : '';
+  return `BRIEF pass (partial ${written.length}/${rows.length}${detail})`;
+}
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -181,21 +199,18 @@ internalDailyBriefRoute.post('/send', async (c) => {
   }
 
   const storedContent = stored!.artifact;
-  const skeleton = (storedContent as { assembly?: string }).assembly === 'skeleton';
-  const prepared = skeleton
-    ? { content: storedContent, gradedLines: [] as string[], qa: { status: 'pass', fixes: 0, blocks: 0, warns: 0, blockCodes: [] as string[] } }
-    : await (sendHooks?.prepare ?? prepareDailyContent)({
+  const prepared = await (sendHooks?.prepare ?? prepareDailyContent)({
     content: storedContent,
     edition: 'morning',
-    notify: !dryRun && !skeleton,
-    persist: !dryRun && !testEmail && !skeleton,
+    notify: !dryRun,
+    persist: !dryRun && !testEmail,
   });
   const guarded = guardMorningSend({
     content: prepared.content,
     weekday: priorCloseWeekday(prepared.content.date_label),
   });
   const content = guarded.content;
-  if (!skeleton && guarded.status !== 'pass') {
+  if (guarded.status !== 'pass') {
     await postDailyBriefAlert(
       `BRIEF QA FIXED morning ${content.date_label}\nrepairs: ${guarded.repairs.join(', ') || 'none'}\nomitted: ${guarded.omitted.join(', ') || 'none'}`
     );
@@ -226,9 +241,7 @@ internalDailyBriefRoute.post('/send', async (c) => {
   const hardRender = renderCodes.filter((code) => code !== 'headline_irrelevant');
   const renderStatus = hardRender.length || draftBlocks.length
     ? 'blocked'
-    : skeleton
-      ? 'pass'
-      : classifyRun(renderCodes, guarded.repairs, renderCodes);
+    : classifyRun(renderCodes, guarded.repairs, renderCodes);
   const blockedCodes = [...hardRender, ...draftBlocks];
   console.log(JSON.stringify({ event: 'brief_qa', asOf: content.date_label, edition: 'morning', status: renderStatus, blocks: renderStatus === 'blocked' ? renderCodes.length : 0, blocksBeforeRepair: renderCodes.length, repairs: guarded.repairs }));
   console.log(JSON.stringify({ event: 'render_qa', status: renderCodes.length ? 'blocked' : 'pass', repairs: guarded.repairs, codes: renderCodes, isoDateSnippets: renderCodes.isoDateSnippets }));
@@ -249,7 +262,7 @@ internalDailyBriefRoute.post('/send', async (c) => {
       weekday: priorCloseWeekday(outbound.date_label),
     }).content;
   }
-  if (!skeleton && outbound !== content) {
+  if (outbound !== content) {
     await postDailyBriefAlert(
       `BRIEF QA BLOCKED morning ${content.date_label}\nrepairs: ${guarded.repairs.join(', ') || 'none'}\ncodes: ${formatQaCodes(renderCodes, renderCodes.isoDateSnippets)}`
     );
@@ -265,10 +278,14 @@ internalDailyBriefRoute.post('/send', async (c) => {
           priorLevels: prepared.gradedLines,
           tapeCaption: guarded.tapeCaption,
         });
-  if (skeleton) {
-    const line = (storedContent as { slack_line?: string }).slack_line || 'BRIEF pass';
-    await postDailyBriefAlert(line);
+  if (storedContent.assembly === 'skeleton' && !SEND_SKELETON_ONLY) {
+    const reasons = (storedContent.section_outcomes ?? [])
+      .map((row) => `${row.section} ${row.outcome}`)
+      .join(', ');
+    await postDailyBriefAlert(`BRIEF SKELETON ONLY ${storedContent.date_label}: ${reasons}`);
+    return c.json({ success: false, error: 'skeleton only', skipped: true, held: true }, 409);
   }
+  await postDailyBriefAlert(briefPassLine(storedContent));
   await saveBriefRun({
     asOf: content.date_label,
     edition: 'morning',
