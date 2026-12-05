@@ -7,8 +7,11 @@ import unittest
 
 from brief_enrich import _problems
 from brief_facts import levels_for_session
-from brief_full import preview, retry_skeletons, run_brief, write_section
-from brief_skeleton import tally_drops
+from datetime import datetime
+
+from brief_full import assemble_full, preview, retry_skeletons, run_brief, section_specs, write_section
+from brief_skeleton import NY, build_skeleton, tally_drops
+from test_brief_skeleton import wednesday_night
 
 
 def _good(n, keys):
@@ -245,6 +248,81 @@ class FullTests(unittest.TestCase):
         still = retry_skeletons(failed_again, spec, lambda _p: (_ for _ in ()).throw(Overloaded()), lambda _p: (_ for _ in ()).throw(Overloaded()), sleep=lambda _s: None)
         self.assertEqual(still["sections"][0]["source"], "skeleton")
         self.assertTrue(preview(still["sections"], still["brief_full"]))
+
+
+AFTERNOON = datetime(2026, 12, 4, 9, 0, tzinfo=NY)
+_LABELS = ["First", "Second", "Third", "Fourth", "Fifth", "Sixth", "Seventh"]
+
+
+def _passing(prompt: str) -> str:
+    if "FACTCHECK" in prompt:
+        return json.dumps({"claims": []})
+    body = json.loads(prompt)
+    target = body.get("target") or {"min": 1}
+    facts = list((body.get("facts") or {}).keys())
+    key = facts[0] if facts else ""
+    count = int(target.get("min") or 1)
+    sentences = []
+    for index in range(count):
+        label = _LABELS[index]
+        if key:
+            text = f"{label} cites " + "{{" + key + "}}."
+            sentences.append({"text": text, "cites": [key]})
+        else:
+            sentences.append({"text": f"{label} stays with the pack.", "cites": []})
+    return json.dumps({"sentences": sentences})
+
+
+def _fail_watch_risk(prompt: str) -> str:
+    if "FACTCHECK" in prompt:
+        return json.dumps({"claims": []})
+    body = json.loads(prompt)
+    if body.get("section") in ("watch", "risk"):
+        raise RuntimeError("section_failed")
+    return _passing(prompt)
+
+
+class AssembleFullTests(unittest.TestCase):
+    def test_specs_cover_every_target(self):
+        ctx = wednesday_night()
+        built = build_skeleton(ctx)
+        specs = section_specs(ctx, built)
+        kinds = {spec["kind"] for spec in specs}
+        for kind in ("opening", "setup", "mover", "levels", "watch", "risk", "scenarios"):
+            self.assertIn(kind, kinds)
+        for spec in specs:
+            self.assertTrue(spec["skeleton"], spec["id"])
+
+    def test_passing_model_is_full(self):
+        result = assemble_full(wednesday_night(), _passing, at=AFTERNOON, sleep=lambda _s: None)
+        self.assertEqual(result["assembly"], "full")
+        self.assertTrue(result["section_outcomes"])
+        for row in result["section_outcomes"]:
+            self.assertIn(row["outcome"], ("model", "model after repair"))
+        self.assertNotIn("{{", result["sections"]["opening_bias"])
+        self.assertIn("<p>", result["sections"]["session_setup_html"])
+        self.assertTrue(result["sections"]["todays_watch_html"])
+        self.assertTrue(result["scenarios"])
+
+    def test_watch_and_risk_fallback_is_partial_and_still_renders(self):
+        result = assemble_full(wednesday_night(), _fail_watch_risk, at=AFTERNOON, sleep=lambda _s: None)
+        self.assertEqual(result["assembly"], "partial")
+        note = result["alerts"][-1]
+        self.assertTrue(note.startswith("BRIEF PARTIAL"))
+        self.assertIn("watch (", note)
+        self.assertIn("risk (", note)
+        self.assertIn("RuntimeError", note)
+        for key in ("opening_bias", "session_setup_html", "key_level_note", "todays_watch_html", "biggest_risk"):
+            self.assertTrue(str(result["sections"][key]).strip(), key)
+        self.assertTrue(result["movers"])
+
+    def test_missing_model_raises_and_alerts(self):
+        alerts = []
+        with self.assertRaises(RuntimeError) as caught:
+            assemble_full(wednesday_night(), None, alert=alerts.append)
+        self.assertIn("BRIEF MODEL MISSING", str(caught.exception))
+        self.assertIn("BRIEF MODEL MISSING", alerts[0])
+        self.assertNotIn("sections", alerts[0])
 
 
 if __name__ == "__main__":

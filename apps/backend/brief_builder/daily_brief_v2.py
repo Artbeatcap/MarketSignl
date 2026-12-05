@@ -759,16 +759,31 @@ def build_daily_brief() -> Dict[str, Any]:
     )
     allowed = _allowed_tickers(tape, sectors, movers)
     # Headlines may mention names — allow any cashtag already in movers/tape only (strict).
-    from brief_skeleton import assemble
+    from brief_full import assemble_full
     from brief_pack import build_fact_pack
 
     pack = build_fact_pack(now.strftime("%Y-%m-%d"), movers)
 
-    def _slot_model(prompt: str) -> str:
-        if not os.getenv("ANTHROPIC_API_KEY"):
-            raise RuntimeError("no model")
-        from llm_client import call_claude_observed, text_block
+    def _post(note: str) -> None:
+        logger.warning("%s", note)
+        try:
+            from brief_build_alert import _slack
+            _slack(note)
+        except Exception as exc:
+            logger.warning("brief alert not posted: %s", exc)
 
+    if not os.getenv("ANTHROPIC_API_KEY"):
+        note = f"BRIEF MODEL MISSING {date_label}"
+        _post(note)
+        raise RuntimeError(note)
+    try:
+        from llm_client import call_claude_observed, text_block
+    except Exception as exc:
+        note = f"BRIEF MODEL MISSING {date_label}"
+        _post(note)
+        raise RuntimeError(note) from exc
+
+    def _slot_model(prompt: str) -> str:
         system = (
             "Return one JSON object and nothing else. "
             "No preface. Cite only keys present in the facts. "
@@ -778,7 +793,7 @@ def build_daily_brief() -> Dict[str, Any]:
             [text_block(system)],
             prompt,
             model=BRIEF_MODEL,
-            max_tokens=300,
+            max_tokens=1200,
             temperature=0.2,
         )
         logger.info(json.dumps({
@@ -792,31 +807,17 @@ def build_daily_brief() -> Dict[str, Any]:
         }))
         return observed.get("text") or ""
 
-    try:
-        floor = assemble({
-            "date_label": date_label,
-            "tape": tape,
-            "sectors": sectors,
-            "movers": movers,
-            "levels": levels,
-            "catalyst_bullets": catalysts,
-            "as_of": now.strftime("%Y-%m-%d"),
-            "headlines": headlines,
-            **pack,
-        }, model=_slot_model)
-    except Exception as exc:
-        logger.warning("skeleton enrich failed, skeleton only: %s", exc)
-        floor = assemble({
-            "date_label": date_label,
-            "tape": tape,
-            "sectors": sectors,
-            "movers": movers,
-            "levels": levels,
-            "catalyst_bullets": catalysts,
-            "as_of": now.strftime("%Y-%m-%d"),
-            "headlines": headlines,
-            **pack,
-        }, model=None)
+    floor = assemble_full({
+        "date_label": date_label,
+        "tape": tape,
+        "sectors": sectors,
+        "movers": movers,
+        "levels": levels,
+        "catalyst_bullets": catalysts,
+        "as_of": now.strftime("%Y-%m-%d"),
+        "headlines": headlines,
+        **pack,
+    }, _slot_model, alert=_post)
     try:
         from catalyst_cluster import finalize_brief
         floor = finalize_brief(floor, now)
@@ -838,6 +839,7 @@ def build_daily_brief() -> Dict[str, Any]:
     assembly = floor["assembly"]
     section_outcomes = floor["section_outcomes"]
     brief_sources = floor["brief_sources"]
+    scenarios = floor.get("scenarios") or []
     slack_line = floor["slack"]
     try:
         from catalyst_cluster import run_fixtures
@@ -874,6 +876,7 @@ def build_daily_brief() -> Dict[str, Any]:
         "levels": levels,
         "catalyst_bullets": catalysts,
         "headlines": headlines,
+        "scenarios": scenarios,
         "data_stale": data_stale,
         "assembly": assembly,
         "section_outcomes": section_outcomes,

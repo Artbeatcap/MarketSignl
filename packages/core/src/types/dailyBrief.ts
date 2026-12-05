@@ -53,7 +53,7 @@ export interface DailyContent {
   promptVersion?: string;
   /** Blocking draft-gate codes still present after the repair pass. */
   gate_block_codes?: string[];
-  assembly?: string;
+  assembly?: 'full' | 'partial' | 'skeleton';
   section_outcomes?: Array<{ section: string; outcome: string }>;
   brief_sources?: Record<string, unknown>;
   sections: DailySections;

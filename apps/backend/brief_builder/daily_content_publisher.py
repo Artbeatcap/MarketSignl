@@ -28,6 +28,7 @@ CONTRACT_KEYS = (
     "levels",
     "catalyst_bullets",
     "headlines",
+    "scenarios",
 )
 
 METADATA_KEYS = (

@@ -522,4 +522,138 @@ await test('an ISO date injected into the final HTML still blocks and the alert 
   }
 });
 
+await test('a skeleton artifact still goes through the draft gate', async () => {
+  process.env.SUPABASE_URL ||= 'https://example.supabase.co';
+  process.env.SUPABASE_SERVICE_ROLE_KEY ||= 'test-service-role-key';
+  process.env.SENDGRID_API_KEY ||= 'SG.test-key';
+  delete process.env.SLACK_BOT_TOKEN;
+  delete process.env.ALERT_WEBHOOK_URL;
+  const route = await import('../../routes/dailyBrief.js');
+  const morning = easternMorning();
+  let prepared = 0;
+  const warnings: string[] = [];
+  const originalWarn = console.warn;
+  console.warn = (...args: unknown[]) => {
+    warnings.push(args.map(String).join(' '));
+  };
+  const outcomes = [
+    { section: 'opening', outcome: 'model' },
+    { section: 'watch', outcome: 'skeleton: time_budget' },
+  ];
+  route.setDailyBriefSendHooksForTests({
+    loadArtifact: async () => ({
+      id: 'art',
+      date_label: morning.label,
+      generated_at: morning.iso,
+      received_at: morning.iso,
+      data_stale: false,
+      artifact: {
+        schema_version: 1,
+        date_label: morning.label,
+        generated_at: '7:30 AM ET',
+        data_stale: false,
+        assembly: 'skeleton',
+        section_outcomes: outcomes,
+        tape: [{ symbol: 'SPY', price: '$757.12', pct: -0.2 }],
+        sectors: [],
+        movers: [],
+        levels: {},
+        catalyst_bullets: [],
+        headlines: [],
+        sections: {
+          opening_bias: 'The open is set.',
+          session_setup_html: '',
+          key_level_note: '',
+          todays_watch_html: '<p>Housing starts today.</p>',
+          biggest_risk: 'Support is close.',
+          signoff: '',
+        },
+      },
+    }),
+    prepare: async ({ content }) => {
+      prepared += 1;
+      return { content, gradedLines: [], qa: { status: 'pass', fixes: 0, blocks: 0, warns: 0, blockCodes: [] } };
+    },
+    loadWeekAhead: async () => ({ rows: [] }),
+    writeBriefRun: async () => {},
+  });
+  try {
+    const response = await route.internalDailyBriefRoute.request('/send?dryRun=1', {
+      method: 'POST',
+      headers: { 'x-cron-secret': 'test-cron' },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(prepared, 1);
+    const pass = warnings.find((line) => line.includes('BRIEF pass ('));
+    assert.ok(pass, warnings.join('\n'));
+    assert.match(pass, /BRIEF pass \(partial 1\/2: watch skeleton time_budget\)/);
+  } finally {
+    console.warn = originalWarn;
+    route.setDailyBriefSendHooksForTests(null);
+  }
+});
+
+await test('a full brief posts the full pass line', async () => {
+  process.env.SENDGRID_API_KEY ||= 'SG.test-key';
+  delete process.env.SLACK_BOT_TOKEN;
+  delete process.env.ALERT_WEBHOOK_URL;
+  const route = await import('../../routes/dailyBrief.js');
+  const morning = easternMorning();
+  const warnings: string[] = [];
+  const originalWarn = console.warn;
+  console.warn = (...args: unknown[]) => {
+    warnings.push(args.map(String).join(' '));
+  };
+  const outcomes = [
+    { section: 'opening', outcome: 'model' },
+    { section: 'watch', outcome: 'model after repair' },
+  ];
+  route.setDailyBriefSendHooksForTests({
+    loadArtifact: async () => ({
+      id: 'art',
+      date_label: morning.label,
+      generated_at: morning.iso,
+      received_at: morning.iso,
+      data_stale: false,
+      artifact: {
+        schema_version: 1,
+        date_label: morning.label,
+        generated_at: '7:30 AM ET',
+        data_stale: false,
+        assembly: 'full',
+        section_outcomes: outcomes,
+        tape: [{ symbol: 'SPY', price: '$757.12', pct: -0.2 }],
+        sectors: [],
+        movers: [],
+        levels: {},
+        catalyst_bullets: [],
+        headlines: [],
+        sections: {
+          opening_bias: 'The open is set.',
+          session_setup_html: '<p>One.</p><p>Two.</p>',
+          key_level_note: 'The line is set.',
+          todays_watch_html: '<p>Housing starts today.</p>',
+          biggest_risk: 'Support is close.',
+          signoff: '',
+        },
+      },
+    }),
+    prepare: async ({ content }) => ({ content, gradedLines: [], qa: { status: 'pass', fixes: 0, blocks: 0, warns: 0, blockCodes: [] } }),
+    loadWeekAhead: async () => ({ rows: [] }),
+    writeBriefRun: async () => {},
+  });
+  try {
+    const response = await route.internalDailyBriefRoute.request('/send?dryRun=1', {
+      method: 'POST',
+      headers: { 'x-cron-secret': 'test-cron' },
+    });
+    assert.equal(response.status, 200);
+    const pass = warnings.find((line) => line.includes('BRIEF pass ('));
+    assert.match(pass || '', /BRIEF pass \(full 2\/2\)/);
+  } finally {
+    console.warn = originalWarn;
+    route.setDailyBriefSendHooksForTests(null);
+  }
+});
+
 console.log(`\n${passed} render-qa tests passed`);
