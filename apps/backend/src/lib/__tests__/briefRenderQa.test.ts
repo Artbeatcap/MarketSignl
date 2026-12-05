@@ -676,4 +676,16 @@ await test('a full brief posts the full pass line', async () => {
   }
 });
 
+await test('a partial pass line names each skeleton section once', async () => {
+  const route = await import('../../routes/dailyBrief.js');
+  const line = route.briefPassLine({
+    section_outcomes: [
+      { section: 'opening', outcome: 'model' },
+      { section: 'setup', outcome: 'skeleton' },
+      { section: 'risk', outcome: 'skeleton: window_mismatch' },
+    ],
+  });
+  assert.equal(line, 'BRIEF pass (partial 1/3: setup skeleton, risk skeleton window_mismatch)');
+});
+
 console.log(`\n${passed} render-qa tests passed`);

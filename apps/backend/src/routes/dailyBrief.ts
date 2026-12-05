@@ -53,7 +53,10 @@ export function briefPassLine(content: { section_outcomes?: Array<{ section: str
   }
   const fallen = rows
     .filter((row) => row.outcome.startsWith('skeleton'))
-    .map((row) => `${row.section} skeleton ${row.outcome.replace(/^skeleton:\s*/, '')}`);
+    .map((row) => {
+      const reason = row.outcome.replace(/^skeleton:?\s*/, '');
+      return reason ? `${row.section} skeleton ${reason}` : `${row.section} skeleton`;
+    });
   const detail = fallen.length ? `: ${fallen.join(', ')}` : '';
   return `BRIEF pass (partial ${written.length}/${rows.length}${detail})`;
 }
