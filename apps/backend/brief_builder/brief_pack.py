@@ -82,10 +82,12 @@ def _index_quotes() -> List[Dict[str, Any]]:
 
 
 def _published_before(as_of: str) -> str:
-    """Do not use a headline that was not out by 9:30 AM ET on asOf, or by now if that is earlier."""
+    """Do not use a headline that was not out by 9:30 AM ET on asOf, or by the build clock if that is earlier."""
     from datetime import timezone
 
-    now = datetime.now(NY)
+    import brief_clock
+
+    now = brief_clock.now()
     morning = datetime.strptime(as_of, "%Y-%m-%d").replace(hour=9, minute=30, tzinfo=NY)
     cap = now if now < morning else morning
     return cap.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -141,10 +143,21 @@ def _headlines(tickers: List[str], companies: Dict[str, str], *, since: str, unt
     return found
 
 
-def build_fact_pack(as_of: str, movers: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
-    """Prior-session bars, index quote times, top-25 weights, and recent headlines."""
+def build_fact_pack(
+    as_of: str,
+    movers: Optional[List[Dict[str, Any]]] = None,
+    *,
+    session: Optional[str] = None,
+    bar_maps: Optional[tuple] = None,
+    live: bool = True,
+) -> Dict[str, Any]:
+    """Prior-session bars, index quote times, top-25 weights, and recent headlines.
+
+    Index quotes are a live snapshot, so a replay (live=False) has none and the
+    tape stays on the prior close.
+    """
     movers = list(movers or [])
-    session = _prior_session(as_of)
+    session = session or _prior_session(as_of)
     weights: List[Dict[str, Any]] = []
     try:
         from index_weights import load_index_weights
@@ -165,18 +178,22 @@ def build_fact_pack(as_of: str, movers: Optional[List[Dict[str, Any]]] = None) -
     ))
     bars: Dict[str, List[Dict[str, Any]]] = {}
     try:
-        from market_internals import get_session_bar_maps
+        if bar_maps is None:
+            from market_internals import get_session_bar_maps
 
-        today_map, yest_map, _day = get_session_bar_maps(session)
+            today_map, yest_map, _day = get_session_bar_maps(session)
+        else:
+            today_map, yest_map = bar_maps[0], bar_maps[1]
         bars = _bars_from_maps(tickers, session, today_map or {}, yest_map or {})
     except Exception as exc:
         logger.warning("daily bars unavailable: %s", exc)
 
-    try:
-        quotes = _index_quotes()
-    except Exception as exc:
-        logger.warning("index quotes unavailable: %s", exc)
-        quotes = []
+    quotes = []
+    if live:
+        try:
+            quotes = _index_quotes()
+        except Exception as exc:
+            logger.warning("index quotes unavailable: %s", exc)
 
     companies = {ticker: _company(ticker, movers) for ticker in tickers}
     news_tickers = list(dict.fromkeys(

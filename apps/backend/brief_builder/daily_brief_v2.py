@@ -13,9 +13,10 @@ import os
 import re
 import json
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 from market_brief_generator import (
     NY,
@@ -254,13 +255,13 @@ def _movers_from_internals(movers_raw: Dict[str, Any]) -> List[Dict[str, Any]]:
     return cleaned[:6]
 
 
-def _fetch_session_internals(now: datetime) -> Optional[Dict[str, Any]]:
+def _fetch_session_internals(session: str) -> Optional[Dict[str, Any]]:
     if not (os.getenv("MASSIVE_API_KEY") or os.getenv("POLYGON_API_KEY")):
         return None
     try:
         from market_internals import get_market_internals
 
-        return get_market_internals(session_date=_session_date_for_brief(now))
+        return get_market_internals(session_date=session)
     except Exception as e:
         logger.warning("market_internals failed: %s", e)
         return None
@@ -299,50 +300,82 @@ def _real_market_news() -> List[Dict[str, Any]]:
     return get_market_news(limit=100) or []
 
 
-def _headlines_feed(limit: int = 8) -> List[Dict[str, str]]:
+def _window_news(cutoff: datetime, start: Optional[datetime] = None) -> List[Dict[str, Any]]:
+    """The market feed as it stood at the cutoff, for a replay. The live feed is only ever the latest."""
+    from catalyst_cluster import fetch_window
+
+    start = start or cutoff - timedelta(hours=24)
+    rows, _meta = fetch_window(None, start.astimezone(timezone.utc), cutoff.astimezone(timezone.utc))
+    return [
+        {
+            "headline": article.title,
+            "summary": article.description,
+            "published_utc": article.published_utc,
+            "url": article.url,
+            "tickers": article.tickers,
+        }
+        for article in rows
+    ]
+
+
+def _session_close_utc(session: str) -> datetime:
+    day = datetime.strptime(session, "%Y-%m-%d")
+    return day.replace(hour=16, tzinfo=ZoneInfo("America/New_York")).astimezone(timezone.utc)
+
+
+def _headlines_feed(
+    limit: int = 8, *, live: bool = True, cutoff: Optional[datetime] = None, oldest: Optional[datetime] = None
+) -> List[Dict[str, str]]:
+    """Articles from the earlier of 24h before the cutoff and `oldest` (the prior session), up to the cutoff."""
+    import brief_clock
+
+    cutoff = cutoff or brief_clock.news_cutoff()
+    day_back = cutoff - timedelta(hours=24)
+    oldest = min(day_back, oldest) if oldest is not None else day_back
     try:
-        raw = filter_market_headlines(_real_market_news()) or []
+        raw = filter_market_headlines(_real_market_news() if live else _window_news(cutoff, oldest)) or []
     except Exception as e:
         logger.warning("headline fetch failed: %s", e)
         return []
 
-    cutoff = datetime.now(tz=NY) - timedelta(hours=24)
     fresh: List[Dict[str, Any]] = []
     for h in raw:
         title = (h.get("headline") or "").strip()
         if not title:
             continue
         dt = _headline_dt(h)
-        if dt is not None and dt < cutoff:
+        if dt is not None and (dt < oldest or dt > cutoff):
             continue
         fresh.append(h)
 
     # Only suppress headlines used on PREVIOUS days. Keying by day makes the
     # build idempotent: a preview, a retry, or a second run in the same
     # session picks the same articles instead of consuming them and leaving
-    # the real send with nothing.
-    today = datetime.now(tz=NY).date().isoformat()
+    # the real send with nothing. A replay neither reads nor writes the history.
+    today = brief_clock.as_of()
     history: Dict[str, List[str]] = {}
-    try:
-        if _HEADLINE_SEEN_PATH.exists():
-            loaded = json.loads(_HEADLINE_SEEN_PATH.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                history = {str(k): list(v) for k, v in loaded.items()}
-    except Exception:
-        history = {}
+    if live:
+        try:
+            if _HEADLINE_SEEN_PATH.exists():
+                loaded = json.loads(_HEADLINE_SEEN_PATH.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    history = {str(k): list(v) for k, v in loaded.items()}
+        except Exception:
+            history = {}
 
     seen = {hid for day, ids in history.items() if day != today for hid in ids}
     deduped = [h for h in fresh if _headline_id(h) not in seen]
     chosen = deduped[:limit]
 
-    try:
-        _HEADLINE_SEEN_PATH.parent.mkdir(parents=True, exist_ok=True)
-        history[today] = [hid for h in chosen if (hid := _headline_id(h))]
-        cutoff = (datetime.now(tz=NY) - timedelta(days=_HEADLINE_HISTORY_DAYS)).date().isoformat()
-        history = {day: ids for day, ids in history.items() if day >= cutoff}
-        _HEADLINE_SEEN_PATH.write_text(json.dumps(history), encoding="utf-8")
-    except Exception as exc:
-        logger.warning("headline id cache write failed: %s", exc)
+    if live:
+        try:
+            _HEADLINE_SEEN_PATH.parent.mkdir(parents=True, exist_ok=True)
+            history[today] = [hid for h in chosen if (hid := _headline_id(h))]
+            keep_from = (cutoff - timedelta(days=_HEADLINE_HISTORY_DAYS)).date().isoformat()
+            history = {day: ids for day, ids in history.items() if day >= keep_from}
+            _HEADLINE_SEEN_PATH.write_text(json.dumps(history), encoding="utf-8")
+        except Exception as exc:
+            logger.warning("headline id cache write failed: %s", exc)
 
     out: List[Dict[str, str]] = []
     for h in chosen:
@@ -352,16 +385,19 @@ def _headlines_feed(limit: int = 8) -> List[Dict[str, str]]:
         published = h.get("published_utc") or h.get("published") or ""
         if published:
             row["published_utc"] = str(published)
+        if h.get("url"):
+            row["url"] = str(h["url"])
         out.append(row)
     return out
 
 
-def _today_catalysts(now: datetime) -> List[Dict[str, str]]:
+def _today_catalysts(now: datetime, live: bool = True) -> List[Dict[str, str]]:
     cats = []
-    try:
-        cats = fetch_economic_calendar_today() or []
-    except Exception:
-        cats = []
+    if live:
+        try:
+            cats = fetch_economic_calendar_today() or []
+        except Exception:
+            cats = []
     if not cats:
         try:
             cats = fetch_economic_calendar_range(days_ahead=1, start=now) or []
@@ -390,10 +426,50 @@ def _tape_reference(tape, symbol: str):
     return None
 
 
-def _levels_from_pivots(now=None, references=None) -> Dict[str, Any]:
-    """Pivots from the last completed session, then labelled against the tape price."""
+def pivot_candidates(piv: Dict[str, Any]) -> Dict[str, float]:
+    """Daily S1/S2/R1/R2, their S3/R3 extensions, and the weekly pivots, keyed by name."""
+    raw: Dict[str, float] = {}
+    for prefix, key in (("", "daily"), ("W", "weekly")):
+        supports = list(piv.get(f"{key}_supports") or [])
+        resistances = list(piv.get(f"{key}_resistances") or [])
+        for index, value in enumerate(supports[:2]):
+            raw[f"{prefix}S{index + 1}"] = float(value)
+        for index, value in enumerate(resistances[:2]):
+            raw[f"{prefix}R{index + 1}"] = float(value)
+    if all(name in raw for name in ("S1", "S2", "R1", "R2")):
+        pivot = (raw["R2"] + raw["S2"]) / 2.0
+        high = 2 * pivot - raw["S1"]
+        low = 2 * pivot - raw["R1"]
+        raw["S3"] = low - 2 * (high - pivot)
+        raw["R3"] = high + 2 * (pivot - low)
+    return raw
+
+
+def place_levels(raw: Dict[str, float], reference: Optional[float]) -> Dict[str, Optional[float]]:
+    """Nearest pivot below the reference is support, nearest above is resistance.
+
+    A gap past every daily pivot (Dec 3: SPY 729.78 premarket under S2 734.41)
+    reaches for S3/R3 and the weekly pivots before giving up on a side.
+    """
     from brief_facts import classify_levels
 
+    if not reference:
+        return {
+            "support": raw.get("S1"), "support2": raw.get("S2"),
+            "resistance": raw.get("R1"), "resistance2": raw.get("R2"), "level_side_wrong": [],
+        }
+    daily = {k: v for k, v in raw.items() if k in ("S1", "S2", "R1", "R2")}
+    placed = classify_levels(raw, reference)
+    placed["level_side_wrong"] = classify_levels(daily, reference)["level_side_wrong"] if daily else []
+    return placed
+
+
+def _levels_from_pivots(now=None, references=None, errors: Optional[List[str]] = None) -> Dict[str, Any]:
+    """Pivots from the last completed session, then labelled against the tape price.
+
+    `errors` collects symbols whose pivot data could not be fetched; a symbol
+    omitted because the price gapped past its pivots is not an error.
+    """
     references = references or {}
     levels: Dict[str, Any] = {}
     for sym in ("SPY", "QQQ"):
@@ -401,37 +477,23 @@ def _levels_from_pivots(now=None, references=None) -> Dict[str, Any]:
             piv = _compute_daily_weekly_levels(sym, now)
         except Exception as e:
             logger.warning("daily pivots failed for %s: %s", sym, e)
+            if errors is not None:
+                errors.append(sym)
             continue
-        ds = list(piv.get("daily_supports") or [])
-        dr = list(piv.get("daily_resistances") or [])
-        raw = {}
-        if len(ds) > 0:
-            raw["S1"] = float(ds[0])
-        if len(ds) > 1:
-            raw["S2"] = float(ds[1])
-        if len(dr) > 0:
-            raw["R1"] = float(dr[0])
-        if len(dr) > 1:
-            raw["R2"] = float(dr[1])
+        raw = pivot_candidates(piv)
         if not raw:
             continue
         ref = references.get(sym)
-        if ref:
-            placed = classify_levels(raw, ref)
-            if placed.get("level_side_wrong"):
-                logger.warning(
-                    "level_side_wrong %s %s vs reference %.2f — reclassified",
-                    sym, placed["level_side_wrong"], ref,
-                )
-            support, support2 = placed["support"], placed["support2"]
-            resistance, resistance2 = placed["resistance"], placed["resistance2"]
-        else:
-            support = raw.get("S1")
-            support2 = raw.get("S2")
-            resistance = raw.get("R1")
-            resistance2 = raw.get("R2")
+        placed = place_levels(raw, ref)
+        if placed.get("level_side_wrong"):
+            logger.warning(
+                "level_side_wrong %s %s vs reference %.2f — reclassified",
+                sym, placed["level_side_wrong"], ref,
+            )
+        support, support2 = placed["support"], placed["support2"]
+        resistance, resistance2 = placed["resistance"], placed["resistance2"]
         if support is None or resistance is None:
-            logger.warning("levels for %s omitted: a side had no price beyond the reference", sym)
+            logger.warning("levels for %s omitted: no pivot beyond the reference on one side", sym)
             continue
         levels[sym.lower()] = {
             "pivot": None,
@@ -682,19 +744,50 @@ def build_daily_brief() -> Dict[str, Any]:
     """Assemble the full context for daily_brief.html.jinja (v2)."""
     import time
 
-    started = time.monotonic()
-    override = os.getenv("BRIEF_AS_OF", "").strip()
-    if override:
-        now = datetime.strptime(override, "%Y-%m-%d").replace(tzinfo=NY)
-    else:
-        now = datetime.now(tz=NY)
-    date_label = _fmt_date_label(now)
+    import brief_clock
 
-    prices = fetch_stock_prices_strict()
+    started = time.monotonic()
+    brief_clock.configure_from_env()
+    now = brief_clock.now()
+    as_of = brief_clock.as_of()
+    live = brief_clock.is_live()
+    session = brief_clock.prior_session()
+    as_of_day = datetime.strptime(as_of, "%Y-%m-%d").replace(tzinfo=NY)
+    date_label = _fmt_date_label(as_of_day)
+    logger.info(json.dumps({"event": "brief_clock", "asOf": as_of, "clock": now.isoformat(), "live": live, "session": session}))
+
+    def _post(note: str) -> None:
+        logger.warning("%s", note)
+        try:
+            from brief_build_alert import _slack
+            _slack(note)
+        except Exception as exc:
+            logger.warning("brief alert not posted: %s", exc)
+
+    preflight_failures: List[str] = []
+    if not brief_clock.is_test():
+        from brief_preflight import run_preflight
+
+        preflight_failures = run_preflight(as_of, post=_post)
+
+    bar_maps: Tuple[Dict[str, Any], Dict[str, Any]] = ({}, {})
+    try:
+        from market_internals import get_session_bar_maps
+
+        today_map, yest_map, _day = get_session_bar_maps(session)
+        bar_maps = (today_map or {}, yest_map or {})
+    except Exception as exc:
+        logger.warning("session bars unavailable for %s: %s", session, exc)
+
+    if live:
+        prices = fetch_stock_prices_strict()
+    else:
+        prices = _prices_from_bars(*bar_maps)
     if not prices or not has_valid_price_data(prices):
-        raise BriefDataUnavailable("Missing live price data for daily brief")
+        raise BriefDataUnavailable("Missing price data for daily brief")
 
     data_stale = False
+    stale_reasons: List[str] = []
 
     def _spot(sym: str) -> str:
         v = prices.get(sym, {}).get("current_price")
@@ -716,6 +809,7 @@ def build_daily_brief() -> Dict[str, Any]:
                 logger.warning("tape VIX has no percent — left out; brief still sends")
             else:
                 data_stale = True
+                stale_reasons.append(f"tape_{label}_missing")
                 logger.warning("tape %s has no percent — left out of the artifact", label)
             continue
         price = _spot(sym) if sym != "vix" else (
@@ -726,10 +820,11 @@ def build_daily_brief() -> Dict[str, Any]:
         )
         tape.append({"symbol": label, "price": price, "pct": pct})
 
-    internals = _fetch_session_internals(now)
+    internals = _fetch_session_internals(session)
     sectors = _sectors_from_internals(internals)
     if not sectors:
         data_stale = True
+        stale_reasons.append("sectors_missing")
 
     movers: List[Dict[str, Any]] = []
     movers_context: Dict[str, Any] = {}
@@ -737,21 +832,51 @@ def build_daily_brief() -> Dict[str, Any]:
         from movers_filter import build_notable_movers
 
         movers = build_notable_movers(
-            _session_date_for_brief(now), context_out=movers_context
+            session, context_out=movers_context, now=brief_clock.news_cutoff(), live=live,
+            bar_maps=bar_maps if bar_maps[0] else None,
         )
     except Exception as e:
         logger.warning("notable movers filter failed: %s", e)
         movers = []
 
-    levels = _levels_from_pivots(now, {sym: _tape_reference(tape, sym) for sym in ("SPY", "QQQ")})
+    # Pivots belong to the session before asOf, whatever the clock says.
+    pivot_errors: List[str] = []
+    levels = _levels_from_pivots(
+        brief_clock.as_of_morning(), {sym: _tape_reference(tape, sym) for sym in ("SPY", "QQQ")}, pivot_errors
+    )
     if not levels:
         levels = _levels_from_expected_range(prices)
-        data_stale = True
+        # Stale only when the pivot data itself failed; a gap past every pivot omits the card.
+        if len(pivot_errors) == 2:
+            data_stale = True
+            stale_reasons.append("pivots_failed")
 
-    catalysts = _today_catalysts(now)
-    headlines = _headlines_feed()
+    catalysts = _today_catalysts(brief_clock.as_of_morning(), live=live)
+    headlines = _headlines_feed(live=live, oldest=_session_close_utc(session) - timedelta(hours=8))
     if not headlines:
         data_stale = True
+        stale_reasons.append("headlines_empty")
+    if stale_reasons:
+        logger.warning("BRIEF DATA STALE %s: %s", session, ", ".join(stale_reasons))
+    # The movers' own sourced catalyst articles come before the general feed.
+    mover_heads = [
+        {"headline": str(m["catalystTitle"]), "summary": "", "url": str(m["reasonUrl"])}
+        for m in movers
+        if m.get("catalystTitle") and m.get("reasonUrl") and not m.get("catalyst_is_label") and not m.get("no_catalyst")
+    ]
+    feed_titles = {h.get("headline") for h in mover_heads}
+    headlines = mover_heads + [h for h in headlines if h.get("headline") not in feed_titles]
+
+    recorder = None
+    if os.getenv("BRIEF_RECORD_FIXTURE", "").strip() == "1":
+        from brief_preflight import Recorder
+
+        recorder = Recorder()
+    lead_result = _lead_story(
+        session, movers, bar_maps, weekday=datetime.strptime(session, "%Y-%m-%d").strftime("%A"), recorder=recorder
+    )
+    lead = lead_result.get("lead")
+    logger.info(json.dumps({"event": "lead_story", "asOf": as_of, "lead": (lead or {}).get("sentence"), "clusters": lead_result.get("clusters")}, default=str))
 
     feed = _build_feed(
         date_label, tape, sectors, movers, levels, catalysts, headlines, internals,
@@ -762,15 +887,7 @@ def build_daily_brief() -> Dict[str, Any]:
     from brief_full import assemble_full
     from brief_pack import build_fact_pack
 
-    pack = build_fact_pack(now.strftime("%Y-%m-%d"), movers)
-
-    def _post(note: str) -> None:
-        logger.warning("%s", note)
-        try:
-            from brief_build_alert import _slack
-            _slack(note)
-        except Exception as exc:
-            logger.warning("brief alert not posted: %s", exc)
+    pack = build_fact_pack(as_of, movers, session=session, bar_maps=bar_maps if bar_maps[0] else None, live=live)
 
     if not os.getenv("ANTHROPIC_API_KEY"):
         note = f"BRIEF MODEL MISSING {date_label}"
@@ -807,23 +924,44 @@ def build_daily_brief() -> Dict[str, Any]:
         }))
         return observed.get("text") or ""
 
-    floor = assemble_full({
+    assembly_ctx = {
         "date_label": date_label,
         "tape": tape,
         "sectors": sectors,
         "movers": movers,
         "levels": levels,
         "catalyst_bullets": catalysts,
-        "as_of": now.strftime("%Y-%m-%d"),
+        "as_of": as_of,
         "headlines": headlines,
+        "lead_story": lead,
         **pack,
-    }, _slot_model, alert=_post)
+    }
+    if recorder is not None:
+        import copy
+
+        from brief_preflight import write_fixture
+
+        path = write_fixture(
+            as_of,
+            copy.deepcopy(assembly_ctx),
+            lead_result.get("inputs") or {},
+            data_stale=data_stale,
+            guidance={str(m.get("ticker") or "").upper(): _guidance_descriptions(str(m.get("ticker") or "").upper()) for m in movers if m.get("ticker")},
+        )
+        logger.info("recorded brief fixture %s", path)
+    floor = assemble_full(assembly_ctx, _slot_model, alert=_post, at=now if live else brief_clock.as_of_morning())
     try:
         from catalyst_cluster import finalize_brief
-        floor = finalize_brief(floor, now)
-        _spell_iso_dates(floor)
+        floor = finalize_brief(floor, brief_clock.news_cutoff())
     except Exception as exc:
         logger.warning("catalyst finalize failed: %s", exc)
+    gates = _apply_gates(floor, pack, lead, movers, session)
+    _spell_iso_dates(floor)
+    if gates["unrepaired"]:
+        floor["hold_send"] = True
+        _post(f"BRIEF GATE HELD {date_label}: {', '.join(gates['unrepaired'])}")
+    if preflight_failures:
+        floor["hold_send"] = True
     sections = floor["sections"]
     if floor.get("tape"):
         tape = floor["tape"]
@@ -841,26 +979,23 @@ def build_daily_brief() -> Dict[str, Any]:
     brief_sources = floor["brief_sources"]
     scenarios = floor.get("scenarios") or []
     slack_line = floor["slack"]
-    try:
-        from catalyst_cluster import run_fixtures
-        fixture_failures = run_fixtures()
-    except Exception as exc:
-        fixture_failures = [f"fixture runner: {exc}"]
-    if fixture_failures:
-        note = "BRIEF FIXTURE FAILED\n" + "\n".join(fixture_failures)
-        logger.warning("%s", note)
-        floor["hold_send"] = True
-        slack_line = (slack_line or "") + "\n" + note
-        brief_sources = dict(brief_sources or {})
-        brief_sources["fixture_failures"] = fixture_failures
-        try:
-            from brief_build_alert import _slack
-            _slack(note)
-        except Exception as exc:
-            logger.warning("fixture alert failed: %s", exc)
-    logger.info(json.dumps({"event": "brief_sources", "asOf": date_label, **brief_sources}))
+    brief_sources = dict(brief_sources or {})
+    if preflight_failures:
+        brief_sources["fixture_failures"] = preflight_failures
+        slack_line = (slack_line or "") + f"\nBRIEF PREFLIGHT {as_of} fail"
+    brief_sources["gates"] = {"codes": gates["codes"], "repairs": gates["repairs"], "unrepaired": gates["unrepaired"]}
+    brief_sources["headline_evergreen_dropped"] = gates["headline_dropped"]
+    brief_sources["stale_reasons"] = stale_reasons
+    brief_sources["opening_head"] = floor.get("opening_head") or []
+    brief_sources["lead_story"] = _lead_public(lead)
+    brief_sources["lead_clusters"] = lead_result.get("clusters")
+    brief_sources["preflight"] = "fail" if preflight_failures else ("pass" if not brief_clock.is_test() else "skipped")
+    brief_sources["clock"] = {"asOf": as_of, "clock": now.isoformat(), "live": live, "test": brief_clock.is_test()}
+    if gates["unrepaired"] or preflight_failures:
+        brief_sources["hold_send"] = True
+    logger.info(json.dumps({"event": "brief_sources", "asOf": date_label, **brief_sources}, default=str))
 
-    preheader = (sections["opening_bias"][:120] if sections["opening_bias"] else "") or (
+    preheader = floor.get("preheader") or (
         "Your morning market brief and the levels that matter today"
     )
 
@@ -889,7 +1024,186 @@ def build_daily_brief() -> Dict[str, Any]:
         "preferences_url": "https://optionsplunge.com/settings",
         "generated_at": now.strftime("%Y-%m-%d %H:%M ET"),
         "subject": f"Options Plunge — Morning Brief — {date_label}",
+        "test": brief_clock.is_test(),
     }
+
+
+def _prices_from_bars(today_map: Dict[str, Any], yest_map: Dict[str, Any]) -> Dict[str, Dict[str, float]]:
+    """The prior session's closes, for a replay. A replay has no live quote and no VIX."""
+    prices: Dict[str, Dict[str, float]] = {}
+    for sym in ("SPY", "QQQ", "IWM"):
+        today, yest = (today_map or {}).get(sym), (yest_map or {}).get(sym)
+        try:
+            close, prev = float(today["c"]), float(yest["c"])
+        except (TypeError, KeyError, ValueError):
+            continue
+        if close > 0 and prev > 0:
+            prices[sym.lower()] = {"current_price": close, "change_percent": (close / prev - 1) * 100}
+    return prices
+
+
+_META_CACHE: Dict[str, Any] = {}
+
+
+def _meta_for(tickers: List[str]) -> Dict[str, Any]:
+    wanted = [t for t in tickers if t not in _META_CACHE]
+    if wanted:
+        try:
+            from ticker_meta import get_ticker_meta
+
+            _META_CACHE.update(get_ticker_meta(wanted))
+        except Exception as exc:
+            logger.warning("ticker meta lookup failed: %s", exc)
+        for ticker in wanted:
+            _META_CACHE.setdefault(ticker, None)
+    return {t: _META_CACHE.get(t) for t in tickers}
+
+
+def _lead_story(session: str, movers: List[Dict[str, Any]], bar_maps, *, weekday: str, recorder=None) -> Dict[str, Any]:
+    """The dominant-story pass. Runs on every build; a failure is logged and the brief has no lead story."""
+    import brief_clock
+    import lead_story
+    from catalyst_cluster import _as_utc, fetch_window, session_close
+    from market_calendar import prior_session
+    from movers_filter import is_real_operating_company
+
+    today_map, yest_map = bar_maps
+    if not today_map or not yest_map:
+        return {"lead": None, "clusters": [], "error": "no session bars"}
+    moves = lead_story.session_moves(today_map, yest_map)
+    session_day = datetime.strptime(session, "%Y-%m-%d").date()
+    start = _as_utc(session_close(prior_session(session_day)))
+
+    def eligible(ticker: str) -> bool:
+        if ticker in lead_story.ASSET_ETFS or ticker in lead_story.SECTOR_ETFS:
+            return True
+        meta = _meta_for([ticker]).get(ticker)
+        return bool(meta and is_real_operating_company(meta))
+
+    def company_of(ticker: str) -> str:
+        meta = _META_CACHE.get(ticker)
+        return str(getattr(meta, "name", "") or "")
+
+    cutoff = brief_clock.news_cutoff().astimezone(timezone.utc)
+    seeds = [str(m.get("ticker") or "").upper() for m in movers if m.get("ticker")]
+    big = sorted(
+        (t for t, m in moves.items() if abs(m["pct"]) >= lead_story.EXTRA_SEED_PCT and m["dv"] >= lead_story.EXTRA_SEED_DV),
+        key=lambda t: -moves[t]["dv"],
+    )
+    _meta_for(big[:60])
+    fetch = fetch_window
+    if recorder is not None:
+        fetch = recorder.fetch(fetch_window)
+        eligible = recorder.wrap_eligible(eligible)
+        company_of = recorder.wrap_company(company_of)
+    try:
+        result = lead_story.find_lead_story(
+            session=session,
+            window_start_utc=start,
+            cutoff_utc=cutoff,
+            baseline_start_utc=start - timedelta(days=7),
+            weekday=weekday,
+            moves=moves,
+            seed_tickers=seeds,
+            fetch=fetch,
+            eligible=eligible,
+            company_of=company_of,
+        )
+        if recorder is not None:
+            relevant = set(seeds) | set(lead_story.ASSET_ETFS) | set(lead_story.SECTOR_ETFS) | set(recorder.eligible)
+            for rows in recorder.fetches.values():
+                for row in rows:
+                    relevant.update(row.get("tickers") or [])
+            moves = {t: v for t, v in moves.items() if t in relevant}
+            result["inputs"] = {
+                "session": session,
+                "window_start_utc": start.isoformat(),
+                "cutoff_utc": cutoff.isoformat(),
+                "baseline_start_utc": (start - timedelta(days=7)).isoformat(),
+                "weekday": weekday,
+                "moves": moves,
+                "seeds": seeds,
+                "fetches": recorder.fetches,
+                "eligible": recorder.eligible,
+                "companies": recorder.companies,
+            }
+        return result
+    except Exception as exc:
+        logger.warning("lead story pass failed: %s", exc)
+        return {"lead": None, "clusters": [], "error": str(exc)}
+
+
+def _lead_public(lead: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """What the send route needs to re-check the Opening and Headline 1."""
+    if not lead:
+        return None
+    return {
+        "sentence": lead["sentence"],
+        "headline": lead["headline"],
+        "article_title": lead["article_title"],
+        "url": lead.get("url"),
+        "named": lead["named"],
+        "moves": lead["moves"],
+        "group": lead["group"],
+        "core": lead["core"],
+        "related": lead.get("related") or [],
+    }
+
+
+def _guidance_descriptions(ticker: str) -> List[str]:
+    """Descriptions of this window's articles where the ticker is a primary tag."""
+    import brief_clock
+    from catalyst_cluster import fetch_window
+
+    cutoff = brief_clock.news_cutoff().astimezone(timezone.utc)
+    try:
+        rows, _meta = fetch_window(ticker, cutoff - timedelta(hours=40), cutoff)
+    except Exception:
+        return []
+    return [a.description for a in rows if ticker in (a.tickers or [])[:2] and a.description]
+
+
+def _guidance_for(ticker: str) -> Optional[str]:
+    """A guidance clause from the same window's articles about this ticker, if one exists."""
+    import move_words
+
+    for description in _guidance_descriptions(ticker):
+        line = move_words.guidance_sentence(description)
+        if line:
+            return line
+    return None
+
+
+def _apply_gates(floor: Dict[str, Any], pack: Dict[str, Any], lead, movers, session: str) -> Dict[str, Any]:
+    import brief_gates
+    from brief_facts import pin_percent
+
+    as_of = str(pack.get("as_of") or "")
+    moves: Dict[str, float] = {}
+    for ticker, bars in (pack.get("bars") or {}).items():
+        pinned = pin_percent(None, bars, as_of)
+        if pinned.get("pct") is not None:
+            moves[ticker] = float(pinned["pct"])
+    for ticker, pct in ((lead or {}).get("moves") or {}).items():
+        moves.setdefault(ticker, float(pct))
+    companies = {str(m.get("ticker") or "").upper(): str(m.get("companyName") or "") for m in movers}
+    index_sentence = floor.get("index_sentence") or ""
+    weekday = datetime.strptime(session, "%Y-%m-%d").strftime("%A")
+    try:
+        return brief_gates.apply(
+            floor,
+            moves=moves,
+            lead=lead,
+            index_sentence=index_sentence,
+            weekday=weekday,
+            companies=companies,
+            guidance_for=_guidance_for,
+            no_catalyst=brief_gates.no_catalyst_tickers(movers),
+            premarket_sentence=floor.get("premarket_sentence") or "",
+        )
+    except Exception as exc:
+        logger.exception("brief gates failed")
+        return {"codes": ["gates_crashed"], "repairs": {}, "unrepaired": [f"gates_crashed: {exc}"], "headline_dropped": []}
 
 
 if __name__ == "__main__":
@@ -921,9 +1235,21 @@ def _spell_iso_dates(floor):
         name = months[month - 1] if 1 <= month <= 12 else match.group(2)
         return f"{name} {day}, {match.group(1)}"
 
+    iso = re.compile(r"\b(20\d{2})-(\d{2})-(\d{2})\b")
     sections = floor.get("sections") or {}
     for key, value in list(sections.items()):
         if isinstance(value, str) and value:
-            sections[key] = re.sub(r"\b(20\d{2})-(\d{2})-(\d{2})\b", repl, value)
+            sections[key] = iso.sub(repl, value)
     if isinstance(floor.get("preheader"), str):
-        floor["preheader"] = re.sub(r"\b(20\d{2})-(\d{2})-(\d{2})\b", repl, floor["preheader"])
+        floor["preheader"] = iso.sub(repl, floor["preheader"])
+    for mover in floor.get("movers") or []:
+        for field in ("why", "companyName", "windowLabel"):
+            if isinstance(mover.get(field), str):
+                mover[field] = iso.sub(repl, mover[field])
+    for item in floor.get("headlines") or []:
+        for field in ("headline", "summary"):
+            if isinstance(item.get(field), str):
+                item[field] = iso.sub(repl, item[field])
+    for scenario in floor.get("scenarios") or []:
+        if isinstance(scenario.get("condition"), str):
+            scenario["condition"] = iso.sub(repl, scenario["condition"])

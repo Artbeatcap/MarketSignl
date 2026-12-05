@@ -16,6 +16,7 @@ from brief_facts import (
     title_qualifies,
     weekday_name,
 )
+from brief_context_wire import attach_context
 
 NY = ZoneInfo("America/New_York")
 INDEX_WEIGHTS = {
@@ -24,15 +25,6 @@ INDEX_WEIGHTS = {
 }
 NO_CATALYST = "No confirmed catalyst in our feed."
 TOP10 = ("NVDA", "AAPL", "MSFT", "AMZN", "META", "AVGO", "GOOGL", "TSLA", "BRK.B", "JPM")
-
-
-def _market_backdrop(index_rows: List[Dict[str, Any]], ticker: str, pct: float, weekday: str) -> str:
-    """When a stock has no headline, say how it sat against the index. Do not announce a missing story."""
-    spy = next((row for row in index_rows if row.get("symbol") == "SPY" and row.get("pct") is not None), None)
-    if not spy or ticker == "SPY" or not spy["pct"]:
-        return ""
-    relation = "with the market" if (pct < 0) == (spy["pct"] < 0) else "against the market"
-    return f" It moved {relation}: $SPY {_verb(spy['pct'])} {_abs_pct(spy['pct'])}% {weekday}."
 
 
 def _calendar_when(raw: str, as_of: str) -> str:
@@ -203,6 +195,17 @@ def build_skeleton(ctx: Dict[str, Any]) -> Dict[str, Any]:
     else:
         opening_a = add("opening", f"The prior session was {weekday}.", [])
 
+    lead_story = ctx.get("lead_story") or None
+    opening_lead = ""
+    if lead_story and lead_story.get("sentence"):
+        keys = []
+        for ticker, pct in (lead_story.get("moves") or {}).items():
+            fact_values[f"{ticker}.prior_pct"] = f"{float(pct):+.2f}%"
+            if ticker in (lead_story.get("named") or []):
+                keys.append(f"{ticker}.prior_pct")
+        fact_values["lead.headline"] = str(lead_story.get("headline") or "")
+        opening_lead = add("opening", str(lead_story["sentence"]), keys + ["lead.headline"])
+
     window = tape_window(quotes, as_of)
     tape_cells: List[Dict[str, Any]] = []
     opening_b = ""
@@ -230,6 +233,8 @@ def build_skeleton(ctx: Dict[str, Any]) -> Dict[str, Any]:
             tape_caption = f"{weekday}'s close"
     else:
         tape_caption = f"{weekday}'s close"
+    if not tape_cells and not opening_b:
+        opening_b = add("opening", "Premarket quotes: not yet available.", [])
     if not tape_cells:
         for row in index_rows:
             close = row.get("close")
@@ -291,7 +296,12 @@ def build_skeleton(ctx: Dict[str, Any]) -> Dict[str, Any]:
     else:
         opening_d = add("opening", "$SPY levels were not in the pack.", [])
 
-    opening = " ".join(part for part in (opening_a, opening_b, opening_c, opening_d) if part)
+    if lead_story and story and story.get("ticker") in (lead_story.get("group") or []) and opening_c:
+        sentences[:] = [row for row in sentences if row["text"] != opening_c]
+        opening_c = ""
+    if lead_story:
+        story = {"ticker": (lead_story.get("named") or [""])[0], "title": lead_story.get("article_title") or lead_story.get("headline")}
+    opening = " ".join(part for part in (opening_a, opening_lead, opening_b, opening_c, opening_d) if part)
 
     sector_rows = []
     for row in sectors:
@@ -337,31 +347,46 @@ def build_skeleton(ctx: Dict[str, Any]) -> Dict[str, Any]:
         ticker = str(mover.get("ticker") or "").upper()
         if not ticker:
             continue
-        pinned = pin_percent(stated_percent(mover.get("pct")), bars.get(ticker) or [], as_of)
-        pct = pinned.get("pct")
-        if pct is None:
-            pct = stated_percent(mover.get("pct"))
+        stated = stated_percent(mover.get("pct"))
+        window = str(mover.get("headlineWindow") or mover.get("window") or "")
+        premarket_row = window == "premarket"
+        if premarket_row:
+            pinned = {"pct": stated, "mismatch": False, "stated": stated}
+            pct = stated
+        else:
+            pinned = pin_percent(stated, bars.get(ticker) or [], as_of)
+            pct = pinned.get("pct")
+            if pct is None:
+                pct = stated
         if pct is None:
             continue
         codes = []
-        if pinned.get("mismatch"):
+        if not premarket_row and pinned.get("mismatch"):
             pins.append({"symbol": ticker, "stated": pinned.get("stated"), "pct": pct, "field": "card"})
             codes.append("facts_not_pinned")
         direction = "down" if pct < 0 else "up"
         company = str(mover.get("companyName") or mover.get("company") or "")
         headline = _card_headline(ticker, direction, articles, [mover], as_of, company, published_before)
-        line = f"${ticker} {_verb(pct)} {_abs_pct(pct)}% {weekday}."
-        if headline:
-            line += f" Headline: {headline}"
+        when = "premarket" if premarket_row else weekday
+        line = f"${ticker} {_verb(pct)} {_abs_pct(pct)}% {when}."
+        if mover.get("no_catalyst"):
+            line += " " + NO_CATALYST
+        elif headline:
+            prefix = "Catalyst" if mover.get("catalyst_is_label") else "Headline"
+            shown = headline[:1].upper() + headline[1:] if mover.get("catalyst_is_label") else headline
+            if not shown.rstrip().endswith((".", "?", "!")):
+                shown = shown.rstrip() + "."
+            line += f" {prefix}: {shown}"
             fact_values[f"{ticker}.catalyst"] = headline
         else:
-            line += _market_backdrop(index_rows, ticker, pct, weekday)
+            line += " " + NO_CATALYST
         fact_values[f"{ticker}.prior_pct"] = f"{pct:+.2f}%"
         cards.append({
             "ticker": ticker,
             "text": add(f"card:{ticker}", line, [f"{ticker}.prior_pct"], codes),
             "company": company,
             "has_catalyst": bool(headline),
+            "reasonUrl": mover.get("reasonUrl") or mover.get("url"),
         })
 
     if spy.get("support") and spy.get("resistance"):
@@ -402,6 +427,7 @@ def build_skeleton(ctx: Dict[str, Any]) -> Dict[str, Any]:
             "greeting": "",
             "opening_bias": opening,
             "session_setup_html": f"<p>{setup}</p>",
+            "context_html": "",
             "key_level_note": level_note,
             "todays_watch_html": f"<p>{watch}</p>",
             "biggest_risk": risk,
@@ -416,6 +442,9 @@ def build_skeleton(ctx: Dict[str, Any]) -> Dict[str, Any]:
         "pins": pins,
         "fact_values": fact_values,
         "story": story,
+        "lead": lead_story,
+        "index_sentence": opening_a,
+        "premarket_sentence": opening_b,
     }
 
 
@@ -428,30 +457,15 @@ def _card_headline(
     company: str = "",
     published_before: str = "",
 ) -> Optional[str]:
-    matches = []
-    for article in articles:
-        if str(article.get("ticker") or "").upper() != ticker:
-            continue
-        published = str(article.get("published_utc") or "")
-        if published and not _in_window(published, as_of):
-            continue
-        if published and published_before and published > published_before:
-            continue
-        title = str(article.get("title") or article.get("headline") or "").strip()
-        count = len(article.get("tickers") or []) or 1
-        name = company or str(article.get("company") or "")
-        if title_qualifies(title, ticker, name, direction, count):
-            matches.append((0 if title_qualifies(title, ticker, name, direction, 99) else 1, count, title))
-    if matches:
-        matches.sort()
-        return matches[0][2]
+    """Print the shared chooser's title. Do not pick a reason here."""
+    del direction, articles, as_of, company, published_before
     for mover in movers:
         if str(mover.get("ticker") or "").upper() != ticker:
             continue
-        for field in ("catalyst", "why"):
-            title = str(mover.get(field) or "").strip()
-            if title_qualifies(title, ticker, company, direction, 1):
-                return title
+        if mover.get("no_catalyst"):
+            return None
+        if mover.get("catalyst_checked"):
+            return str(mover.get("catalystTitle") or "").strip() or None
     return None
 
 
@@ -580,7 +594,31 @@ def assemble(ctx: Dict[str, Any], model: Any = None) -> Dict[str, Any]:
         alerts.append(f"BRIEF SKELETON CHECK FAILED {as_of}: facts_not_pinned {detail}")
     if enriched and empty > len(enriched) / 2:
         alerts.append(f"BRIEF SLOTS EMPTY {as_of}: {empty} of {len(enriched)} returned empty")
+
+    # Context pack + rule sentences always. Topic/context_read model slots are optional.
+    import os as _os
+    disable_ctx_model = _os.getenv("BRIEF_CONTEXT_MODEL", "1") == "0"
+    built = attach_context(built, ctx, model=None if disable_ctx_model else model, disable_model=disable_ctx_model)
+    for row in built.get("context_sentences") or []:
+        outcomes.append({"section": f"context:{row.get('id')}", "outcome": "rule"})
+    if built.get("sections", {}).get("context_html"):
+        outcomes.append({"section": "context_html", "outcome": "skeleton"})
+    card_text = {card["ticker"]: card["text"] for card in built.get("cards") or []}
+    movers_out = []
+    for mover in ctx.get("movers") or []:
+        ticker = str(mover.get("ticker") or "").upper()
+        nxt = dict(mover)
+        if ticker in card_text:
+            nxt["why"] = card_text[ticker]
+            pct = values.get(f"{ticker}.prior_pct")
+            if pct:
+                nxt["pct"] = pct
+                nxt["dir"] = "down" if str(pct).startswith("-") else "up"
+        movers_out.append(nxt)
+
     slack = "BRIEF pass\n" + "\n".join(f"{row['section']}: {row['outcome']}" for row in outcomes)
+    if built.get("context_slack"):
+        slack = slack + "\n" + built["context_slack"]
     return {
         "sections": built["sections"],
         "movers": movers_out,
@@ -593,4 +631,8 @@ def assemble(ctx: Dict[str, Any], model: Any = None) -> Dict[str, Any]:
         "assembly": "skeleton",
         "alerts": alerts,
         "pins": built["pins"],
+        "index_sentence": built.get("index_sentence") or "",
+        "premarket_sentence": built.get("premarket_sentence") or "",
+        "context_pack": built.get("context_pack"),
+        "context_sentences": built.get("context_sentences"),
     }

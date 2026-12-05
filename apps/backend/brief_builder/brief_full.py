@@ -10,7 +10,7 @@ from typing import Any, Callable, Dict, List, Optional
 from datetime import datetime
 
 from brief_enrich import _fill, _parse_json, _problems
-from brief_skeleton import NY, build_skeleton
+from brief_skeleton import NO_CATALYST, NY, build_skeleton
 from brief_spec import CODE_WORDS, TARGETS
 
 RETRY_STATUSES = {429, 500, 502, 503, 529}
@@ -418,6 +418,13 @@ def section_specs(ctx: Dict[str, Any], built: Dict[str, Any]) -> List[Dict[str, 
     opening_facts = _cited_facts(built, "opening")
     if story.get("title") and story_ticker:
         opening_facts.setdefault(f"{story_ticker}.catalyst", str(story["title"]))
+    lead = built.get("lead") or {}
+    for ticker in lead.get("named") or []:
+        if ticker not in opening_tickers:
+            opening_tickers.append(ticker)
+            opening_names.append(ticker.lower())
+    for word in lead.get("core") or []:
+        opening_names.append(str(word).lower())
     specs.append({
         "id": "opening",
         "kind": "opening",
@@ -610,14 +617,23 @@ def _map_full(ctx: Dict[str, Any], built: Dict[str, Any], specs: List[Dict[str, 
         sections["biggest_risk"] = " ".join(risk)
 
     card_text = {card["ticker"]: card["text"] for card in built.get("cards") or []}
+    values = built.get("fact_values") or {}
     for row in written:
         if row.get("kind") != "mover":
             continue
         ticker = str(row["id"]).split(":", 1)[-1]
         lines = _prose(row, spec_by_id.get(row["id"]) or {})
-        if lines:
-            card_text[ticker] = " ".join(lines)
-    values = built.get("fact_values") or {}
+        if not lines:
+            continue
+        text = " ".join(lines)
+        pct = str(values.get(f"{ticker}.prior_pct") or "").lstrip("+-")
+        if f"${ticker}" not in text or (pct and pct not in text):
+            row["source"], row["reason"] = "skeleton", "card_missing_move"
+            continue
+        skeleton = card_text.get(ticker, "")
+        if NO_CATALYST in skeleton and NO_CATALYST not in text:
+            text = f"{text} {NO_CATALYST}"
+        card_text[ticker] = text
     movers_out = []
     for mover in ctx.get("movers") or []:
         ticker = str(mover.get("ticker") or "").upper()
@@ -664,6 +680,8 @@ def _map_full(ctx: Dict[str, Any], built: Dict[str, Any], specs: List[Dict[str, 
         "pins": built["pins"],
         "specs": specs,
         "written": written,
+        "index_sentence": built.get("index_sentence") or "",
+        "premarket_sentence": built.get("premarket_sentence") or "",
     }
 
 
