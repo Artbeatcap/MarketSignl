@@ -102,7 +102,7 @@ export async function sendToRecipient(
   calendar?: CalendarRow[],
   priorLevels?: string[],
   tapeCaption?: string
-): Promise<{ ok: true } | { ok: false; error: string }> {
+): Promise<{ ok: true; messageId?: string } | { ok: false; error: string }> {
   const { html, subject, preheader } = renderForRecipient(
     content,
     unsubscribeToken,
@@ -111,8 +111,9 @@ export async function sendToRecipient(
     tapeCaption
   );
 
+  let messageId: string | undefined;
   try {
-    await sgMail.send({
+    const [response] = await sgMail.send({
       to,
       from: getDailyBriefFrom(),
       subject,
@@ -122,13 +123,15 @@ export async function sendToRecipient(
       },
       categories: ['daily-brief'],
     });
+    const header = response?.headers?.['x-message-id'];
+    messageId = Array.isArray(header) ? header[0] : header ? String(header) : undefined;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return { ok: false, error: message };
   }
 
-  console.log(`[daily-brief] Sent to ${to} — preheader: ${preheader.slice(0, 40)}…`);
-  return { ok: true };
+  console.log(`[daily-brief] Sent to ${to} — preheader: ${preheader.slice(0, 40)}… message ${messageId ?? 'unknown'}`);
+  return { ok: true, messageId };
 }
 
 export async function sendBatchInBackground(
@@ -176,7 +179,7 @@ export async function sendTestEmail(
   calendar?: CalendarRow[],
   priorLevels?: string[],
   tapeCaption?: string
-): Promise<{ ok: true } | { ok: false; error: string }> {
+): Promise<{ ok: true; messageId?: string } | { ok: false; error: string }> {
   const testToken = '00000000-0000-0000-0000-000000000000';
   return sendToRecipient(content, testEmail, testToken, calendar, priorLevels, tapeCaption);
 }

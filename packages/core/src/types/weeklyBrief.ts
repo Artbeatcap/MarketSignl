@@ -38,6 +38,8 @@ export interface MoverItem {
    * styled muted rather than as an explanation.
    */
   hasCatalyst?: boolean;
+  /** Set on the one card that carries every mover explained by the lead story. */
+  groupTickers?: string[];
 }
 
 /**

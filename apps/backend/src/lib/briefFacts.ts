@@ -111,9 +111,10 @@ export function buildTickerFact(input: TickerBarInput): TickerFact {
     volumeIsPartial: input.volumeIsPartial ?? false,
     intraday: null,
   };
-  if (input.premarketPrice != null && input.prevClose) {
+  // Premarket is measured from the last completed close, which is `close` once bars stop before asOf.
+  if (input.premarketPrice != null && input.close) {
     fact.premarketPrice = input.premarketPrice;
-    fact.premarketPct = round2((input.premarketPrice / input.prevClose - 1) * 100);
+    fact.premarketPct = round2((input.premarketPrice / input.close - 1) * 100);
   }
   if (!ohlcMissing && high != null && low != null && input.prevClose) {
     fact.intraday = {
@@ -293,6 +294,10 @@ export async function loadFactsPack(args: {
   now?: Date;
 }): Promise<BriefFacts> {
   const now = args.now ?? new Date();
+  // A replayed clock must not read today's snapshot; the bars alone are pinned to asOf.
+  const liveClock = Math.abs(now.getTime() - Date.now()) <= 15 * 60 * 1000;
+  // The morning brief describes the session before asOf; asOf's own bar is premarket or later.
+  const inSession = (bar: DailyBar) => (args.edition === 'morning' ? bar.date < args.asOf : bar.date <= args.asOf);
   const from = addDaysISO(args.asOf, -12);
   const weekly: Record<string, WeeklyFact> = {};
   const tickers: Record<string, TickerFact> = {};
@@ -302,9 +307,9 @@ export async function loadFactsPack(args: {
       try {
         const [bars, snap] = await Promise.all([
           fetchDailyBars(ticker, from, args.asOf),
-          fetchSnapshot(ticker),
+          liveClock ? fetchSnapshot(ticker) : Promise.resolve(null),
         ]);
-        const session = bars.filter((bar) => bar.date <= args.asOf);
+        const session = bars.filter(inSession);
         const last = session[session.length - 1];
         const prev = session[session.length - 2];
         if (!last || !prev) return;

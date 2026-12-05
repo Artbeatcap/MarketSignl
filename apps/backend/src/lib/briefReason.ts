@@ -100,13 +100,16 @@ export interface CardCheck {
   ticker: string;
   pct: string;
   why: string;
+  /** A lead-story card may name every ticker it groups. */
+  groupTickers?: string[];
 }
 
 /** A cashtag or percentage that is not this card's own ticker blocks the card. */
 export function repairCard(card: CardCheck): { why: string; blocked: boolean; code?: 'card_ticker_mismatch' } {
+  const own = new Set([card.ticker, ...(card.groupTickers ?? [])].map((ticker) => ticker.toUpperCase()));
   const others = [...card.why.matchAll(/\$([A-Z]{1,5})\b/g)]
     .map((match) => match[1])
-    .filter((ticker) => ticker !== card.ticker.toUpperCase());
+    .filter((ticker) => !own.has(ticker));
   if (!others.length) return { why: replaceForbidden(card.why), blocked: false };
   return {
     why: `${card.ticker.toUpperCase()} ${card.pct}.`,

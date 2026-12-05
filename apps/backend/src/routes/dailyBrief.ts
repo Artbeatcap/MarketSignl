@@ -54,11 +54,14 @@ export function briefPassLine(content: { section_outcomes?: Array<{ section: str
   const fallen = rows
     .filter((row) => row.outcome.startsWith('skeleton'))
     .map((row) => {
-      const reason = row.outcome.replace(/^skeleton:?\s*/, '');
+      const reason = row.outcome
+        .replace(/^(?:skeleton\b[:\s]*)+/i, '')
+        .replace(/^\((.*)\)$/, '$1')
+        .trim();
       return reason ? `${row.section} skeleton ${reason}` : `${row.section} skeleton`;
     });
   const detail = fallen.length ? `: ${fallen.join(', ')}` : '';
-  return `BRIEF pass (partial ${written.length}/${rows.length}${detail})`;
+  return `BRIEF PARTIAL ${written.length}/${rows.length}${detail}`;
 }
 import type { SupabaseClient } from '@supabase/supabase-js';
 
@@ -182,9 +185,46 @@ internalDailyBriefRoute.post('/send', async (c) => {
 
   const dryRun = c.req.query('dryRun') === '1';
   const testEmail = c.req.query('testEmail');
+  const rehearsal = dryRun || !!testEmail;
 
-  const stored = await (sendHooks?.loadArtifact ?? getLatestArtifact)(supabaseAdmin);
-  const freshness = checkArtifactFreshness(stored);
+  // A rehearsal may carry its own artifact and clock. A subscriber send never does.
+  let inline: { artifact?: unknown; clock?: string } = {};
+  if (rehearsal && (c.req.header('content-type') ?? '').includes('application/json')) {
+    try {
+      inline = (await c.req.json()) as typeof inline;
+    } catch {
+      return c.json({ success: false, error: 'Invalid JSON body' }, 400);
+    }
+  }
+  const clockMs = inline.clock ? Date.parse(inline.clock) : Date.now();
+  if (Number.isNaN(clockMs)) return c.json({ success: false, error: `Invalid clock: ${inline.clock}` }, 400);
+  const clock = new Date(clockMs);
+
+  let stored: StoredDailyBrief | null;
+  if (inline.artifact) {
+    let parsed: DailyContent;
+    try {
+      parsed = parseDailyContent(inline.artifact);
+    } catch (err) {
+      const details = err instanceof ZodError ? err.errors.map((e) => `${e.path.join('.')}: ${e.message}`) : [String(err)];
+      return c.json({ success: false, error: 'Invalid artifact shape', details }, 400);
+    }
+    parsed.sections = sanitizeDailySections(parsed.sections);
+    if (parsed.preheader) parsed.preheader = sanitizeAiField(parsed.preheader);
+    parsed.movers = await filterMoversByType(parsed.movers);
+    stored = {
+      id: 'inline',
+      date_label: parsed.date_label,
+      generated_at: clock.toISOString(),
+      data_stale: parsed.data_stale,
+      artifact: parsed,
+      received_at: clock.toISOString(),
+    };
+  } else {
+    stored = await (sendHooks?.loadArtifact ?? getLatestArtifact)(supabaseAdmin);
+  }
+  const tag = inline.artifact ? `[REHEARSAL clock ${clock.toISOString()}] ` : '';
+  const freshness = checkArtifactFreshness(stored, clockMs);
 
   if (!freshness.ok) {
     console.warn(`[daily-brief] Send skipped: ${freshness.reason}`);
@@ -203,16 +243,18 @@ internalDailyBriefRoute.post('/send', async (c) => {
     content: storedContent,
     edition: 'morning',
     notify: !dryRun,
-    persist: !dryRun && !testEmail,
+    persist: !rehearsal,
+    now: clock,
   });
   const guarded = guardMorningSend({
     content: prepared.content,
     weekday: priorCloseWeekday(prepared.content.date_label),
+    moves: prepared.moves,
   });
   const content = guarded.content;
   if (guarded.status !== 'pass') {
     await postDailyBriefAlert(
-      `BRIEF QA FIXED morning ${content.date_label}\nrepairs: ${guarded.repairs.join(', ') || 'none'}\nomitted: ${guarded.omitted.join(', ') || 'none'}`
+      `${tag}BRIEF QA FIXED morning ${content.date_label}\nrepairs: ${guarded.repairs.join(', ') || 'none'}\nomitted: ${guarded.omitted.join(', ') || 'none'}`
     );
   }
   const placeholderUnsub = `${getApiBaseUrl()}/api/daily-brief/unsubscribe?token=preview`;
@@ -237,7 +279,7 @@ internalDailyBriefRoute.post('/send', async (c) => {
     topStory: guarded.topStory,
     calendarBlocks: (guarded.calendar.length ? guarded.calendar : calendar).length ? 1 : 0,
   });
-  const draftBlocks = prepared.qa.blockCodes ?? [];
+  const draftBlocks = [...(prepared.qa.blockCodes ?? []), ...guarded.blockCodes];
   const hardRender = renderCodes.filter((code) => code !== 'headline_irrelevant');
   const renderStatus = hardRender.length || draftBlocks.length
     ? 'blocked'
@@ -251,7 +293,7 @@ internalDailyBriefRoute.post('/send', async (c) => {
   // A blocked render does not go out, including a skeleton brief.
   if (!dryRun && renderStatus === 'blocked') {
     await postDailyBriefAlert(
-      `BRIEF QA BLOCKED morning ${content.date_label}\ncodes: ${formatQaCodes(blockedCodes, renderCodes.isoDateSnippets)}`
+      `${tag}BRIEF QA BLOCKED morning ${content.date_label}\ncodes: ${formatQaCodes(blockedCodes, renderCodes.isoDateSnippets)}`
     );
     return c.json({ success: false, error: 'brief qa blocked', skipped: true, held: true, codes: blockedCodes }, 409);
   }
@@ -264,7 +306,7 @@ internalDailyBriefRoute.post('/send', async (c) => {
   }
   if (outbound !== content) {
     await postDailyBriefAlert(
-      `BRIEF QA BLOCKED morning ${content.date_label}\nrepairs: ${guarded.repairs.join(', ') || 'none'}\ncodes: ${formatQaCodes(renderCodes, renderCodes.isoDateSnippets)}`
+      `${tag}BRIEF QA BLOCKED morning ${content.date_label}\nrepairs: ${guarded.repairs.join(', ') || 'none'}\ncodes: ${formatQaCodes(renderCodes, renderCodes.isoDateSnippets)}`
     );
   }
   const html =
@@ -285,14 +327,17 @@ internalDailyBriefRoute.post('/send', async (c) => {
     await postDailyBriefAlert(`BRIEF SKELETON ONLY ${storedContent.date_label}: ${reasons}`);
     return c.json({ success: false, error: 'skeleton only', skipped: true, held: true }, 409);
   }
-  await postDailyBriefAlert(briefPassLine(storedContent));
-  await saveBriefRun({
-    asOf: content.date_label,
-    edition: 'morning',
-    payload: { content: outbound, qa: prepared.qa, render: renderCodes, repairs: guarded.repairs },
-    alert: async (subject, body) => postDailyBriefAlert(`${subject}\n${body}`),
-    write: sendHooks?.writeBriefRun,
-  });
+  await postDailyBriefAlert(`${tag}${briefPassLine(storedContent)}`);
+  // brief_runs holds real sends only; tests pass writeBriefRun to exercise the write.
+  if (!rehearsal || sendHooks?.writeBriefRun) {
+    await saveBriefRun({
+      asOf: content.date_label,
+      edition: 'morning',
+      payload: { content: outbound, qa: prepared.qa, render: renderCodes, repairs: guarded.repairs },
+      alert: async (subject, body) => postDailyBriefAlert(`${subject}\n${body}`),
+      write: sendHooks?.writeBriefRun,
+    });
+  }
 
   if (dryRun) {
     await mkdir(resolve(__dirname, '../../tmp'), { recursive: true });
@@ -322,6 +367,12 @@ internalDailyBriefRoute.post('/send', async (c) => {
       success: true,
       testEmail,
       subject: buildSubject(content),
+      preheader: outbound.preheader || buildPreheader(outbound),
+      slack: `${tag}${briefPassLine(storedContent)}`,
+      repairs: guarded.repairs,
+      qa: { ...prepared.qa, status: renderStatus, renderCodes },
+      content: inline.artifact ? outbound : undefined,
+      messageId: (result as { messageId?: string }).messageId,
     });
   }
 

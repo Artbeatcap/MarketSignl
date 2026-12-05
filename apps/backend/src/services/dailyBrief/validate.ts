@@ -34,6 +34,7 @@ const moverItemSchema = z.object({
   premarketPct: optionalStr,
   isEarnings: z.preprocess((value) => (value == null ? undefined : value), z.boolean().optional().default(false)),
   hasCatalyst: z.preprocess((value) => (value == null ? undefined : value), z.boolean().optional().default(true)),
+  groupTickers: z.array(z.string()).optional(),
 });
 
 const levelSetSchema = z.object({

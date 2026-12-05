@@ -11,6 +11,16 @@ import {
   replaceForbidden,
   type ReasonArticle,
 } from './briefReason.js';
+import {
+  findMoveIssues,
+  MOVE_CODE,
+  openingHasLead,
+  PIN_CODE,
+  placeLead,
+  readLeadStory,
+  repairMoveWords,
+  type Moves,
+} from './briefMoveWords.js';
 
 export const INDEX_WEIGHTS: Record<string, number> = {
   NVDA: 7.5,
@@ -381,6 +391,9 @@ export const ROUTE_CHECKS = [
   'badge_untrue',
   'calendar_blocks',
   'macro_event_ignored',
+  'reason_contradicts_move',
+  'lead_story_missing',
+  'lead_story_not_first_headline',
 ] as const;
 
 export function runStatus(repairs: string[]): 'pass' | 'fixed' {
@@ -395,10 +408,14 @@ export interface GuardResult {
   omitted: string[];
   status: 'pass' | 'fixed';
   calendar: CalendarRow[];
+  /** Still wrong after the repair. Any code here holds the send. */
+  blockCodes: string[];
 }
 
 export function guardMorningSend(args: {
   content: DailyContent;
+  /** Prior-session percent per ticker, pinned to asOf (facts pack). */
+  moves?: Moves;
   drivers?: Array<{ ticker: string; changePct: number; weightPct?: number; catalystTitle?: string | null }>;
   levels?: Record<string, LevelBookEntry>;
   weekday?: string;
@@ -442,7 +459,10 @@ export function guardMorningSend(args: {
         catalystTitle: picked?.article.title ?? null,
       };
     });
-  const topStory = selectTopStory(drivers);
+  const blockCodes: string[] = [];
+  const leadStory = readLeadStory(content.brief_sources);
+  // The builder's lead story outranks a single index driver.
+  const topStory = leadStory ? null : selectTopStory(drivers);
   if (topStory) {
     const opening = repairOpening(content.sections.opening_bias || '', topStory, weekday);
     if (opening.repaired) {
@@ -451,12 +471,60 @@ export function guardMorningSend(args: {
       repairs.push('top_story_missing');
     }
     const lead = topStory.catalystTitle;
-    if (lead && content.headlines[0]?.headline !== lead) {
-      content.headlines = [
-        { headline: lead, summary: '', url: 'https://www.sec.gov/Archives/edgar/data/0001045810/000104581026000082/nvidiaannouncesceotransiti.htm' },
-        ...content.headlines.filter((item) => item.headline !== lead),
-      ];
+    const source = content.headlines.find((item) => item.headline === lead);
+    if (lead && source?.url && content.headlines[0]?.headline !== lead) {
+      content.headlines = [source, ...content.headlines.filter((item) => item.headline !== lead)];
       repairs.push('top_story_not_first_headline');
+    }
+  }
+  if (leadStory) {
+    if (!openingHasLead(content.sections.opening_bias || '', leadStory)) {
+      content.sections.opening_bias = placeLead(content.sections.opening_bias || '', leadStory);
+      content.preheader = clipPreheader(content.sections.opening_bias);
+      repairs.push('lead_story_missing');
+    }
+    if (!openingHasLead(content.sections.opening_bias || '', leadStory)) blockCodes.push('lead_story_missing');
+    if (content.headlines[0]?.headline !== leadStory.article_title) {
+      const existing = content.headlines.find((item) => item.headline === leadStory.article_title);
+      const first = existing ?? (leadStory.url ? { headline: leadStory.article_title, summary: '', url: leadStory.url } : null);
+      if (first) {
+        content.headlines = [first, ...content.headlines.filter((item) => item.headline !== leadStory.article_title)];
+        repairs.push('lead_story_not_first_headline');
+      } else {
+        blockCodes.push('lead_story_not_first_headline');
+      }
+    }
+  }
+  const moves: Moves = { ...(leadStory?.moves ?? {}), ...(args.moves ?? {}) };
+  const moveRepair = (field: string, value: string, subject: string | null = null): string => {
+    const fixed = repairMoveWords(value, moves, subject);
+    if (fixed.verbs) repairs.push(MOVE_CODE);
+    if (fixed.pins) repairs.push(PIN_CODE);
+    for (const issue of findMoveIssues(fixed.text, moves, subject)) {
+      blockCodes.push(issue.code);
+      console.error(JSON.stringify({ event: 'move_words', field, code: issue.code, sentence: issue.sentence }));
+    }
+    return fixed.text;
+  };
+  if (Object.keys(moves).length) {
+    const bag = content.sections as DailyContent['sections'] & Record<string, string | undefined>;
+    for (const key of Object.keys(bag)) {
+      const value = bag[key];
+      if (typeof value === 'string' && value && key !== 'greeting' && key !== 'signoff') {
+        bag[key] = moveRepair(`sections.${key}`, value);
+      }
+    }
+    if (content.preheader) content.preheader = moveRepair('preheader', content.preheader);
+    content.movers = (content.movers || []).map((mover, index) =>
+      mover.window === 'premarket'
+        ? mover
+        : { ...mover, why: moveRepair(`movers[${index}].why`, mover.why || '', mover.groupTickers?.length ? null : mover.ticker.toUpperCase()) }
+    );
+    if (content.scenarios) {
+      content.scenarios = content.scenarios.map((scenario, index) => ({
+        ...scenario,
+        condition: moveRepair(`scenarios[${index}].condition`, scenario.condition || ''),
+      }));
     }
   }
   const spy = args.levels?.SPY;
@@ -557,7 +625,16 @@ export function guardMorningSend(args: {
     omitted: [],
     status: runStatus(repairs),
     calendar: args.calendar ?? [],
+    blockCodes: [...new Set(blockCodes)],
   };
+}
+
+function clipPreheader(text: string, limit = 120): string {
+  const plain = (text || '').replace(/<[^>]+>/g, '').trim();
+  if (plain.length <= limit) return plain;
+  const cut = plain.slice(0, limit);
+  const space = cut.lastIndexOf(' ');
+  return `${(space > 60 ? cut.slice(0, space) : cut).replace(/[,;:\s]+$/, '')}…`;
 }
 
 export async function saveBriefRun(args: {

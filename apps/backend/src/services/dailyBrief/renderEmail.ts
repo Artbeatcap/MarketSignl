@@ -164,7 +164,7 @@ function renderMovers(content: DailyContent, _brand: DailyBrand): string {
   const cards = visible
     .map((m) => {
       const pctColor = m.dir === 'down' ? '#EF4444' : '#10B981';
-      const whyText = hideIsoDates(replaceForbidden(m.why || '').replace(/No confirmed catalyst in our feed\.?/gi, '').trim(), asOf);
+      const whyText = hideIsoDates(replaceForbidden(m.why || '').trim() || NO_CATALYST, asOf);
       const flowDriven = whyText === NO_CATALYST;
       const whyColor = flowDriven ? '#9aa6b5' : '#4a586b';
       const name = m.companyName

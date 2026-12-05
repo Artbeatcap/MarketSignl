@@ -87,6 +87,8 @@ export interface PreparedDaily {
   content: DailyContent;
   gradedLines: string[];
   qa: QaSummary;
+  /** Prior-session percent per ticker from the facts pack, pinned to asOf. */
+  moves?: Record<string, number>;
 }
 
 export interface PreparedWeekly {
@@ -364,8 +366,8 @@ async function runDaily(
   facts.calendar = [];
   const graded = await gradeOpenLevels(asOf, persist);
   facts.priorLevels = graded.levels;
-  const notes = await noteWindow();
-  const news = await loadRecentNews();
+  const notes = await noteWindow(now);
+  const news = await loadRecentNews(now);
   const draft = draftFromDaily(content);
   const resolved = await resolveGatedDraft({
     draft,
@@ -393,16 +395,18 @@ async function runDaily(
     qa.blockCodes = [...(qa.blockCodes ?? []), ...catalystHold.codes];
   }
   const stamped = (body: DailyContent): DailyContent => ({ ...body, gate_block_codes: qa.blockCodes });
+  const moves = Object.fromEntries(Object.entries(facts.tickers).map(([ticker, fact]) => [ticker, fact.changePct]));
   if (!resolved.sendProse) {
     return {
       content: stamped(stripDaily(content, verifiedHeadlines(resolved.draft))),
       gradedLines,
       qa,
+      moves,
     };
   }
   const next = applyDailyDraft(content, resolved.draft);
   applyTape(next, facts);
-  return { content: stamped(next), gradedLines, qa };
+  return { content: stamped(next), gradedLines, qa, moves };
 }
 
 async function runWeekly(
@@ -430,8 +434,8 @@ async function runWeekly(
   }
   const graded = await gradeOpenLevels(asOf, persist);
   facts.priorLevels = graded.levels;
-  const notes = await noteWindow();
-  const news = await loadRecentNews();
+  const notes = await noteWindow(now);
+  const news = await loadRecentNews(now);
   const resolved = await resolveGatedDraft({
     draft: draftFromWeekly(content),
     facts,
@@ -621,13 +625,13 @@ function parseJson(raw: string): unknown {
   return parseModelJson(raw);
 }
 
-async function loadRecentNews(): Promise<Array<{ title: string; description: string; url?: string }>> {
+async function loadRecentNews(now: Date): Promise<Array<{ title: string; description: string; url?: string }>> {
   const key = process.env.MASSIVE_API_KEY?.trim() || process.env.POLYGON_API_KEY?.trim();
   if (!key) return [];
-  const since = new Date(Date.now() - 36 * 60 * 60 * 1000).toISOString();
+  const since = new Date(now.getTime() - 36 * 60 * 60 * 1000).toISOString();
   const url =
     `${MASSIVE_BASE}/v2/reference/news?limit=25&order=desc&published_utc.gte=` +
-    `${encodeURIComponent(since)}&apiKey=${encodeURIComponent(key)}`;
+    `${encodeURIComponent(since)}&published_utc.lte=${encodeURIComponent(now.toISOString())}&apiKey=${encodeURIComponent(key)}`;
   try {
     const resp = await fetch(url, { signal: AbortSignal.timeout(6000) });
     if (!resp.ok) return [];
@@ -736,13 +740,14 @@ function matchNews(
   return null;
 }
 
-async function noteWindow(): Promise<{ notes: ReferenceNote[]; count: number | undefined }> {
+async function noteWindow(now: Date): Promise<{ notes: ReferenceNote[]; count: number | undefined }> {
   try {
-    const since = new Date(Date.now() - 36 * 60 * 60 * 1000).toISOString();
+    const since = new Date(now.getTime() - 36 * 60 * 60 * 1000).toISOString();
     const { data, error, count } = await supabaseAdmin
       .from('reference_notes')
       .select('source, published_date, title, url, transcript', { count: 'exact' })
       .gte('ingested_at', since)
+      .lte('ingested_at', now.toISOString())
       .limit(20);
     if (error) return { notes: [], count: undefined };
     const notes = (data ?? []).map((row) => ({

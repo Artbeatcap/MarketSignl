@@ -142,7 +142,7 @@ export async function getTickerMeta(tickers: string[]): Promise<Map<string, Tick
   return result;
 }
 
-export async function filterMoversByType<T extends { ticker: string; companyName?: string }>(
+export async function filterMoversByType<T extends { ticker: string; companyName?: string; groupTickers?: string[] }>(
   movers: T[]
 ): Promise<T[]> {
   if (!movers.length) return movers;
@@ -150,6 +150,11 @@ export async function filterMoversByType<T extends { ticker: string; companyName
   const kept: T[] = [];
   for (const mover of movers) {
     const ticker = mover.ticker.toUpperCase();
+    // The lead-story card may lead with an asset ETF such as IBIT.
+    if (mover.groupTickers?.length) {
+      kept.push(mover);
+      continue;
+    }
     const meta = metaMap.get(ticker);
     if (meta) {
       if (isRealOperatingCompany(meta)) kept.push(mover);

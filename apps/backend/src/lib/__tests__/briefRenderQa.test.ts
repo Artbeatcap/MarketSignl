@@ -385,7 +385,7 @@ await test('a fresh render does not cut a summary mid-word or print an ISO date'
   assert.ok(html.includes('Huang resigned on Thursday.'));
 });
 
-await test('a mover row drops the no-catalyst sentence and its period', () => {
+await test('a mover row keeps the no-catalyst sentence', () => {
   const html = renderDailyBriefEmail({
     content: {
       schema_version: 1,
@@ -402,8 +402,7 @@ await test('a mover row drops the no-catalyst sentence and its period', () => {
     },
     unsubscribeUrl: 'https://api.chartsignl.com/unsub',
   });
-  assert.equal(visibleBriefText(html).includes('No confirmed catalyst'), false);
-  assert.ok(visibleBriefText(html).includes('fell 19.88% Thursday.'));
+  assert.ok(visibleBriefText(html).includes('fell 19.88% Thursday. No confirmed catalyst in our feed.'));
 });
 
 await test('calendarLabel formats a leading ISO date and never returns one', () => {
@@ -604,9 +603,10 @@ await test('a skeleton artifact still goes through the draft gate', async () => 
     });
     assert.equal(response.status, 200);
     assert.equal(prepared, 1);
-    const pass = warnings.find((line) => line.includes('BRIEF pass ('));
+    const pass = warnings.find((line) => line.includes('BRIEF PARTIAL'));
     assert.ok(pass, warnings.join('\n'));
-    assert.match(pass, /BRIEF pass \(partial 1\/2: watch skeleton time_budget\)/);
+    assert.match(pass, /BRIEF PARTIAL 1\/2: watch skeleton time_budget/);
+    assert.equal(warnings.some((line) => line.includes('BRIEF pass')), false);
   } finally {
     console.warn = originalWarn;
     route.setDailyBriefSendHooksForTests(null);
@@ -685,7 +685,19 @@ await test('a partial pass line names each skeleton section once', async () => {
       { section: 'risk', outcome: 'skeleton: window_mismatch' },
     ],
   });
-  assert.equal(line, 'BRIEF pass (partial 1/3: setup skeleton, risk skeleton window_mismatch)');
+  assert.equal(line, 'BRIEF PARTIAL 1/3: setup skeleton, risk skeleton window_mismatch');
+});
+
+await test('a brief with no model prose is partial and never says skeleton twice', async () => {
+  const route = await import('../../routes/dailyBrief.js');
+  const rows = Array.from({ length: 28 }, (_, index) => ({
+    section: index === 0 ? 'opening' : `slot${index}`,
+    outcome: index === 0 ? 'skeleton: skeleton' : index === 1 ? 'skeleton (model dropped: digit)' : 'skeleton',
+  }));
+  const line = route.briefPassLine({ section_outcomes: rows });
+  assert.ok(line.startsWith('BRIEF PARTIAL 0/28: opening skeleton, slot1 skeleton model dropped: digit, slot2 skeleton'), line);
+  assert.equal(/skeleton skeleton/.test(line), false);
+  assert.equal(line.includes('pass'), false);
 });
 
 console.log(`\n${passed} render-qa tests passed`);
