@@ -293,9 +293,13 @@ internalDailyBriefRoute.post('/send', async (c) => {
   // A blocked render does not go out, including a skeleton brief.
   if (!dryRun && renderStatus === 'blocked') {
     await postDailyBriefAlert(
-      `${tag}BRIEF QA BLOCKED morning ${content.date_label}\ncodes: ${formatQaCodes(blockedCodes, renderCodes.isoDateSnippets)}`
+      `${tag}BRIEF QA BLOCKED morning ${content.date_label}\ncodes: ${formatQaCodes(blockedCodes, renderCodes.isoDateSnippets)}` +
+        (prepared.qa.blockMessages?.length ? `\n${prepared.qa.blockMessages.join('\n')}` : '')
     );
-    return c.json({ success: false, error: 'brief qa blocked', skipped: true, held: true, codes: blockedCodes }, 409);
+    return c.json(
+      { success: false, error: 'brief qa blocked', skipped: true, held: true, codes: blockedCodes, blockMessages: prepared.qa.blockMessages ?? [] },
+      409
+    );
   }
   let outbound = content;
   if (outbound !== content) {

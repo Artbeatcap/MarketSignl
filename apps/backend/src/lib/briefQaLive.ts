@@ -81,6 +81,8 @@ export interface QaSummary {
   blocks: number;
   warns: number;
   blockCodes?: string[];
+  /** "field code: sentence" for each block, so a held send names what it held on. */
+  blockMessages?: string[];
 }
 
 export interface PreparedDaily {
@@ -1139,16 +1141,19 @@ async function loadHolidayDates(): Promise<string[]> {
   }
 }
 
-function summary(status: string, result?: { fixes: unknown[]; issues: { severity: string; code: string }[] }): QaSummary {
-  const blockCodes = [
-    ...new Set((result?.issues ?? []).filter((issue) => issue.severity === 'block').map((issue) => issue.code)),
-  ];
+function summary(
+  status: string,
+  result?: { fixes: unknown[]; issues: { severity: string; code: string; field?: string; message?: string }[] }
+): QaSummary {
+  const blocks = (result?.issues ?? []).filter((issue) => issue.severity === 'block');
+  const blockCodes = [...new Set(blocks.map((issue) => issue.code))];
   return {
     status,
     fixes: result?.fixes.length ?? 0,
     blocks: blockCodes.length,
     warns: result?.issues.filter((issue) => issue.severity === 'warn').length ?? 0,
     blockCodes,
+    blockMessages: blocks.slice(0, 12).map((issue) => `${issue.field ?? '-'} ${issue.code}: ${(issue.message ?? '').slice(0, 300)}`),
   };
 }
 
