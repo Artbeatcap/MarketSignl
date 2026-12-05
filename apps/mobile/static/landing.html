@@ -17,6 +17,109 @@
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://www.chartsignl.com">
 
+    <!-- X / Twitter -->
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:site" content="@ChartSignl">
+    <meta name="twitter:title" content="ChartSignl — Read charts with confidence">
+    <meta name="twitter:description" content="AI-powered support & resistance for every trader. Meet Atlas, your AI chart guide.">
+
+    <script type="application/ld+json">
+    {
+        "@context": "https://schema.org",
+        "@graph": [
+            {
+                "@type": "Organization",
+                "@id": "https://www.chartsignl.com/#organization",
+                "name": "ChartSignl",
+                "url": "https://www.chartsignl.com/",
+                "logo": "https://www.chartsignl.com/logo.png",
+                "email": "support@chartsignl.com",
+                "sameAs": [
+                    "https://x.com/ChartSignl",
+                    "https://www.instagram.com/chartsignl",
+                    "https://apps.apple.com/us/app/chartsignl/id6757512423",
+                    "https://play.google.com/store/apps/details?id=com.optionsplungellc.chartsignl"
+                ]
+            },
+            {
+                "@type": "WebSite",
+                "@id": "https://www.chartsignl.com/#website",
+                "name": "ChartSignl",
+                "url": "https://www.chartsignl.com/",
+                "publisher": { "@id": "https://www.chartsignl.com/#organization" }
+            },
+            {
+                "@type": "SoftwareApplication",
+                "@id": "https://www.chartsignl.com/#app",
+                "name": "ChartSignl",
+                "applicationCategory": "FinanceApplication",
+                "operatingSystem": "iOS, Android, Web",
+                "url": "https://www.chartsignl.com/",
+                "description": "ChartSignl is an AI stock chart analysis app that identifies support and resistance levels for US stocks and ETFs. Its Atlas engine scores each level by how many technical factors agree. Market data is delayed at least 15 minutes.",
+                "publisher": { "@id": "https://www.chartsignl.com/#organization" },
+                "offers": [
+                    {
+                        "@type": "Offer",
+                        "name": "Free",
+                        "price": "0",
+                        "priceCurrency": "USD",
+                        "description": "One analysis without an account. Free accounts get 3 analyses per week."
+                    },
+                    {
+                        "@type": "Offer",
+                        "name": "Pro",
+                        "price": "4.99",
+                        "priceCurrency": "USD",
+                        "description": "Unlimited analyses, full analysis history and priority support.",
+                        "priceSpecification": {
+                            "@type": "UnitPriceSpecification",
+                            "price": "4.99",
+                            "priceCurrency": "USD",
+                            "billingDuration": "P1M"
+                        }
+                    }
+                ]
+            },
+            {
+                "@type": "FAQPage",
+                "@id": "https://www.chartsignl.com/#faq",
+                "mainEntity": [
+                    {
+                        "@type": "Question",
+                        "name": "What is ChartSignl?",
+                        "acceptedAnswer": { "@type": "Answer", "text": "ChartSignl is an AI stock chart analysis app that identifies support and resistance levels for US stocks and ETFs. Its Atlas engine scores each level by how many technical factors agree, including moving averages, Fibonacci retracements, volume profile and prior swing points." }
+                    },
+                    {
+                        "@type": "Question",
+                        "name": "Is ChartSignl free?",
+                        "acceptedAnswer": { "@type": "Answer", "text": "Yes. You can try one analysis without an account, and a free account includes 3 analyses per week. Pro is $4.99 per month and includes unlimited analyses." }
+                    },
+                    {
+                        "@type": "Question",
+                        "name": "Does ChartSignl use real-time data?",
+                        "acceptedAnswer": { "@type": "Answer", "text": "No. Market data is delayed at least 15 minutes. ChartSignl is built for swing and position traders who plan around key levels, not for scalping." }
+                    },
+                    {
+                        "@type": "Question",
+                        "name": "Which timeframes does ChartSignl support?",
+                        "acceptedAnswer": { "@type": "Answer", "text": "ChartSignl offers chart ranges from one day to five years: 1D, 5D, 1M, 3M, 6M, 1Y, 2Y and 5Y. The 1D range uses 5-minute bars, the 5D range uses 30-minute bars, the 1M to 1Y ranges use daily bars, and the 2Y and 5Y ranges use weekly bars." }
+                    },
+                    {
+                        "@type": "Question",
+                        "name": "Where can I use ChartSignl?",
+                        "acceptedAnswer": { "@type": "Answer", "text": "On iPhone, Android and the web at chartsignl.com." }
+                    },
+                    {
+                        "@type": "Question",
+                        "name": "Is ChartSignl investment advice?",
+                        "acceptedAnswer": { "@type": "Answer", "text": "No. ChartSignl provides technical analysis for educational purposes. It is not investment advice, and trading involves risk of loss." }
+                    }
+                ]
+            }
+        ]
+    }
+    </script>
+
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -886,6 +989,35 @@
         .disclaimer p { color: var(--amber-900); font-size: 13px; line-height: 1.6; }
 
         /* ═══════════════════════════════════════════════════════════
+           FAQ
+           ═══════════════════════════════════════════════════════════ */
+        .faq {
+            max-width: 820px;
+            margin: 0 auto;
+            display: grid;
+            gap: 14px;
+        }
+        .faq-item {
+            background: #fff;
+            border: 1px solid var(--stone-200);
+            border-radius: 14px;
+            padding: 24px 28px;
+        }
+        .faq-item h3 {
+            font-size: 17px;
+            font-weight: 600;
+            letter-spacing: -0.01em;
+            color: var(--stone-900);
+            margin-bottom: 8px;
+        }
+        .faq-item p {
+            font-size: 15px;
+            color: var(--stone-600);
+            line-height: 1.6;
+        }
+        @media (max-width: 600px) { .faq-item { padding: 20px; } }
+
+        /* ═══════════════════════════════════════════════════════════
            Footer
            ═══════════════════════════════════════════════════════════ */
         footer {
@@ -1329,7 +1461,7 @@
                 </div>
                 <div>
                     <h4>Multiple timeframes</h4>
-                    <p>Analyze charts on 1-hour, 4-hour, daily, and weekly timeframes to match your trading style.</p>
+                    <p>Analyze chart ranges from one day to five years, on 5-minute, 30-minute, daily, and weekly bars, to match your trading style.</p>
                 </div>
             </div>
             <div class="feature reveal">
@@ -1452,13 +1584,13 @@
                 <div class="price">$0<span class="unit">forever</span></div>
                 <ul>
                     <li><svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 10l3 3 7-7"/></svg>Try one analysis now</li>
+                    <li><svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 10l3 3 7-7"/></svg>3 analyses per week with a free account</li>
                     <li><svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 10l3 3 7-7"/></svg>All timeframes</li>
                     <li><svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 10l3 3 7-7"/></svg>Support &amp; resistance levels</li>
-                    <li class="muted"><svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l8 8M14 6l-8 8"/></svg>Unlimited analyses</li>
                     <li class="muted"><svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l8 8M14 6l-8 8"/></svg>Full analysis history</li>
                     <li class="muted"><svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l8 8M14 6l-8 8"/></svg>Priority support</li>
                 </ul>
-                <p class="plan-note">No account needed to try. Free accounts get 3 analyses per week.</p>
+                <p class="plan-note">No account needed to try one analysis.</p>
                 <a href="https://www.chartsignl.com/analyze" class="btn btn-ghost">Try free analysis</a>
             </div>
 
@@ -1487,6 +1619,41 @@
                 decisions are solely your responsibility. Past price action does not guarantee future results.
                 Please conduct your own research before making any trading decisions.
             </p>
+        </div>
+    </div>
+</section>
+
+<!-- ═══════════════════════ FAQ ═══════════════════════ -->
+<section class="block" id="faq" style="padding-top: 0;">
+    <div class="container">
+        <p class="section-label reveal">FAQ</p>
+        <h2 class="section-heading reveal">Frequently asked questions</h2>
+
+        <div class="faq">
+            <div class="faq-item reveal">
+                <h3>What is ChartSignl?</h3>
+                <p>ChartSignl is an AI stock chart analysis app that identifies support and resistance levels for US stocks and ETFs. Its Atlas engine scores each level by how many technical factors agree, including moving averages, Fibonacci retracements, volume profile and prior swing points.</p>
+            </div>
+            <div class="faq-item reveal">
+                <h3>Is ChartSignl free?</h3>
+                <p>Yes. You can try one analysis without an account, and a free account includes 3 analyses per week. Pro is $4.99 per month and includes unlimited analyses.</p>
+            </div>
+            <div class="faq-item reveal">
+                <h3>Does ChartSignl use real-time data?</h3>
+                <p>No. Market data is delayed at least 15 minutes. ChartSignl is built for swing and position traders who plan around key levels, not for scalping.</p>
+            </div>
+            <div class="faq-item reveal">
+                <h3>Which timeframes does ChartSignl support?</h3>
+                <p>ChartSignl offers chart ranges from one day to five years: 1D, 5D, 1M, 3M, 6M, 1Y, 2Y and 5Y. The 1D range uses 5-minute bars, the 5D range uses 30-minute bars, the 1M to 1Y ranges use daily bars, and the 2Y and 5Y ranges use weekly bars.</p>
+            </div>
+            <div class="faq-item reveal">
+                <h3>Where can I use ChartSignl?</h3>
+                <p>On iPhone, Android and the web at chartsignl.com.</p>
+            </div>
+            <div class="faq-item reveal">
+                <h3>Is ChartSignl investment advice?</h3>
+                <p>No. ChartSignl provides technical analysis for educational purposes. It is not investment advice, and trading involves risk of loss.</p>
+            </div>
         </div>
     </div>
 </section>

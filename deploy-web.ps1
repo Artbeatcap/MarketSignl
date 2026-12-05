@@ -110,21 +110,6 @@ if (-not (Test-Path "dist")) {
     Write-Host "❌ Build failed - dist directory not found" -ForegroundColor Red
     exit 1
 }
-
-# Copy static SEO pages into dist output
-$staticDir = Join-Path $MOBILE_DIR "static"
-if (Test-Path $staticDir) {
-    $staticFiles = Get-ChildItem -Path $staticDir -Filter "*.html" -File -ErrorAction SilentlyContinue
-    if ($staticFiles -and $staticFiles.Count -gt 0) {
-        Copy-Item -Path $staticFiles.FullName -Destination (Join-Path $MOBILE_DIR "dist") -Force
-        Write-Host "✅ Copied static SEO HTML pages to dist/" -ForegroundColor Green
-    } else {
-        Write-Host "⚠️  No static HTML files found in $staticDir" -ForegroundColor Yellow
-    }
-} else {
-    Write-Host "⚠️  Static directory not found at $staticDir" -ForegroundColor Yellow
-}
-
 Write-Host "✅ Web app built successfully" -ForegroundColor Green
 Write-Host ""
 

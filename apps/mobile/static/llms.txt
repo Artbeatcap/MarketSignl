@@ -1,0 +1,38 @@
+# ChartSignl
+
+> ChartSignl is an AI stock chart analysis app that identifies support and resistance levels for US stocks and ETFs. Its Atlas engine scores each level by how many technical factors agree. Market data is delayed at least 15 minutes. ChartSignl is not investment advice.
+
+## What it does
+
+- Search any US stock or ETF by ticker and view an interactive chart.
+- Run an Atlas analysis to find support and resistance levels. Each level is scored by strength and confidence.
+- Atlas combines prior swing points, Fibonacci retracements, exponential moving averages (EMA 20, 50 and 200) and volume profile. Levels where more of these factors agree rank higher.
+- Each analysis can include trading ideas, entry and exit zones, and invalidation levels.
+- Chart ranges from one day to five years, using 5-minute, 30-minute, daily and weekly bars.
+- Every analysis is saved to the user's history.
+- An optional free email brief with chart levels is sent before each market open.
+
+## Platforms
+
+- iPhone: https://apps.apple.com/us/app/chartsignl/id6757512423
+- Android: https://play.google.com/store/apps/details?id=com.optionsplungellc.chartsignl
+- Web: https://www.chartsignl.com/analyze
+
+## Pricing
+
+- Free: $0. One analysis without an account. Free accounts get 3 analyses per week.
+- Pro: $4.99 per month (USD). Unlimited analyses, full analysis history and priority support.
+
+## Data and disclaimer
+
+- Market data is delayed at least 15 minutes. ChartSignl does not provide real-time quotes.
+- ChartSignl provides technical analysis for educational purposes. It is not investment advice, and trading involves risk of loss.
+
+## Links
+
+- Home: https://www.chartsignl.com/
+- Privacy policy: https://www.chartsignl.com/privacy
+- Terms of service: https://www.chartsignl.com/terms
+- X: https://x.com/ChartSignl
+- Instagram: https://www.instagram.com/chartsignl
+- Contact: support@chartsignl.com
