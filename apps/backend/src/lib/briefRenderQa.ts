@@ -16,8 +16,10 @@ import {
   MOVE_CODE,
   openingHasLead,
   PIN_CODE,
+  placeHead,
   placeLead,
   readLeadStory,
+  readOpeningHead,
   repairMoveWords,
   type Moves,
 } from './briefMoveWords.js';
@@ -494,6 +496,16 @@ export function guardMorningSend(args: {
         blockCodes.push('lead_story_not_first_headline');
       }
     }
+  }
+  const head = readOpeningHead(content.brief_sources);
+  if (head.length) {
+    const joined = head.join(' ');
+    if (!(content.sections.opening_bias || '').startsWith(joined)) {
+      content.sections.opening_bias = placeHead(content.sections.opening_bias || '', head, leadStory?.named ?? []);
+      content.preheader = clipPreheader(content.sections.opening_bias);
+      repairs.push('opening_head_order');
+    }
+    if (!(content.sections.opening_bias || '').startsWith(joined)) blockCodes.push('opening_head_order');
   }
   const moves: Moves = { ...(leadStory?.moves ?? {}), ...(args.moves ?? {}) };
   const moveRepair = (field: string, value: string, subject: string | null = null): string => {

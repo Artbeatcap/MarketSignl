@@ -120,6 +120,37 @@ await test('placeLead keeps the index sentence first', () => {
   assert.ok(text.endsWith('Tech led.'));
 });
 
+await test('Dec 7: a model Opening that leads with the story gets the builder head back in order', () => {
+  const index = '$SPY fell 1.50% Friday, $QQQ fell 2.64% Friday and $IWM fell 0.33% Friday.';
+  const lead: LeadStory = {
+    ...LEAD,
+    sentence: 'Lead story Friday: Why Nvidia, Oracle, AMD All Getting Clobbered Today; $ORCL fell 9.44% and $CRWV fell 12.23%.',
+    headline: 'Why Nvidia, Oracle, AMD All Getting Clobbered Today',
+    article_title: 'Why Nvidia, Oracle, AMD All Getting Clobbered Today',
+    named: ['ORCL', 'CRWV'],
+    moves: { ORCL: -9.44, CRWV: -12.23 },
+    core: ['openai'],
+  };
+  const premarket = 'Premarket quotes: not yet available.';
+  const guarded = guardMorningSend({
+    content: content({
+      date_label: 'Monday, December 7, 2026',
+      brief_sources: { lead_story: lead, opening_head: [index, lead.sentence, premarket] },
+      headlines: [{ headline: lead.article_title, summary: '', url: 'https://example.com/lead' }],
+      sections: {
+        ...content().sections,
+        opening_bias: `${lead.sentence} SPY fell 1.50%, QQQ fell 2.64%, and IWM fell 0.33%. Contrast: chips led the losses.`,
+      },
+    }),
+    weekday: 'Friday',
+    moves: { SPY: -1.5, QQQ: -2.64, IWM: -0.33 },
+  });
+  assert.equal(guarded.content.sections.opening_bias, `${index} ${lead.sentence} ${premarket} Contrast: chips led the losses.`);
+  assert.ok(guarded.content.preheader?.startsWith('$SPY fell 1.50% Friday'));
+  assert.ok(guarded.repairs.includes('opening_head_order'));
+  assert.deepEqual(guarded.blockCodes, []);
+});
+
 await test('a lead-story card may name the tickers it groups', () => {
   const html = renderDailyBriefEmail({
     content: content({

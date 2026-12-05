@@ -178,6 +178,24 @@ export function openingHasLead(opening: string, lead: LeadStory): boolean {
   return words.some((word) => lower.includes(word.toLowerCase())) || lower.includes(lead.headline.toLowerCase().slice(0, 40));
 }
 
+/** The builder's fixed first sentences: index moves, lead story, premarket line. */
+export function readOpeningHead(sources: Record<string, unknown> | undefined): string[] {
+  const raw = sources?.opening_head;
+  return Array.isArray(raw) ? raw.map((part) => String(part).trim()).filter(Boolean) : [];
+}
+
+const RESTATES_INDEX = /\bSPY\b.*\b(QQQ|IWM)\b/i;
+
+/** Head first, then the rest minus anything that restates it. */
+export function placeHead(opening: string, head: string[], named: string[] = []): string {
+  const rest = splitSentences(opening)
+    .map((part) => part.trim())
+    .filter((part) => !head.includes(part) && !/^(Lead story|Premarket)/.test(part))
+    .filter((part) => !(RESTATES_INDEX.test(part) && /\d+(?:\.\d+)?%/.test(part)))
+    .filter((part) => !named.some((ticker) => part.includes(`$${ticker}`)));
+  return [...head, ...rest].join(' ').trim();
+}
+
 /** Index sentence first (if the Opening has one), lead story second, then the rest. */
 export function placeLead(opening: string, lead: LeadStory): string {
   const parts = splitSentences(opening);
