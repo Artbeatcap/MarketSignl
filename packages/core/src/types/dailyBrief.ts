@@ -28,6 +28,7 @@ export interface DailySections {
   todays_watch_html: string;
   biggest_risk: string;
   signoff?: string;
+  context_html?: string;
 }
 
 /**

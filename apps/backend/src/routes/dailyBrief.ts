@@ -28,7 +28,6 @@ import { refreshEarningsCalendar } from '../lib/earningsCalendarRefresh.js';
 import { unsubscribeByToken } from '../lib/newsletter.js';
 import { buildLiveAtlasPrompt, flagStalePrompt, prepareDailyContent } from '../lib/briefQaLive.js';
 import { classifyRun, formatQaCodes, guardMorningSend, priorCloseWeekday, renderQa, ROUTE_CHECKS, saveBriefRun } from '../lib/briefRenderQa.js';
-import { toShortBrief } from '../lib/briefCompleteness.js';
 export { ROUTE_CHECKS };
 import { supabaseBriefDb } from '../services/dailyBrief/briefStore.js';
 import { publishGatedBrief, type PublishResult } from '../services/dailyBrief/publish.js';

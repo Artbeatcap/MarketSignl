@@ -15,7 +15,6 @@ import {
   rangeWithoutNumber,
   repairOpening,
   renderQa,
-  runStatus,
   saveBriefRun,
   selectTopStory,
   tapeDecision,
@@ -172,7 +171,7 @@ await test('any repair is fixed, never pass', () => {
       movers: [],
       levels: {},
       catalyst_bullets: [],
-      headlines: [{ headline: RESIGNATION, summary: '', url: 'https://example.com/resigns', publishedUtc: '2026-11-12T14:12:00Z' }],
+      headlines: [{ headline: RESIGNATION, summary: '', url: 'https://example.com/resigns' }],
       sections: {
         opening_bias: '$AVGO is the story this morning.',
         session_setup_html: '',
@@ -257,7 +256,7 @@ await test('the send route itself repairs Friday before anything is mailed', asy
   delete process.env.ALERT_WEBHOOK_URL;
   const route = await import('../../routes/dailyBrief.js');
   for (const code of ['top_story_missing', 'level_not_in_set', 'facts_not_pinned', 'truncated_text', 'iso_date', 'card_ticker_mismatch']) {
-    assert.ok(route.ROUTE_CHECKS.includes(code), code);
+    assert.ok((route.ROUTE_CHECKS as readonly string[]).includes(code), code);
   }
   process.env.CRON_SECRET = 'test-cron';
   const mailed: string[] = [];
@@ -384,6 +383,27 @@ await test('a fresh render does not cut a summary mid-word or print an ISO date'
   assert.equal(html.includes('mid wo'), false);
   assert.match(html, /Mon, Nov 16/);
   assert.ok(html.includes('Huang resigned on Thursday.'));
+});
+
+await test('a mover row drops the no-catalyst sentence and its period', () => {
+  const html = renderDailyBriefEmail({
+    content: {
+      schema_version: 1,
+      date_label: 'Friday, December 4, 2026',
+      generated_at: '2026-12-04T12:31:00Z',
+      data_stale: false,
+      tape: [{ symbol: 'SPY', price: '$740.12', pct: 0.1 }],
+      sectors: [],
+      movers: [{ ticker: 'ASST', pct: '-19.88%', dir: 'down', why: '$ASST fell 19.88% Thursday. No confirmed catalyst in our feed.' }],
+      levels: {},
+      catalyst_bullets: [],
+      headlines: [],
+      sections: { opening_bias: 'The open is set.', session_setup_html: '', key_level_note: '', todays_watch_html: '', biggest_risk: '', signoff: '' },
+    },
+    unsubscribeUrl: 'https://api.chartsignl.com/unsub',
+  });
+  assert.equal(visibleBriefText(html).includes('No confirmed catalyst'), false);
+  assert.ok(visibleBriefText(html).includes('fell 19.88% Thursday.'));
 });
 
 await test('calendarLabel formats a leading ISO date and never returns one', () => {
