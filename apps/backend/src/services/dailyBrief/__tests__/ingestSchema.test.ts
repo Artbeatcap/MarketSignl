@@ -103,4 +103,16 @@ const requiredRejects = requiredEdits.filter(([, edit]) => rejects(edit)).map(([
 assert.deepEqual(optionalRejects, [], `optional fields still reject the upload: ${optionalRejects.join(', ')}`);
 assert.ok(requiredRejects.includes('sector.pct'));
 assert.ok(requiredRejects.includes('opening_bias'));
+
+for (const assembly of ['full', 'partial', 'skeleton'] as const) {
+  const parsed = parseDailyContent({
+    ...valid(),
+    assembly,
+    section_outcomes: [{ section: 'watch', outcome: 'skeleton: time_budget' }],
+  });
+  assert.equal(parsed.assembly, assembly);
+  assert.equal(parsed.section_outcomes?.[0]?.section, 'watch');
+  assert.equal(parsed.section_outcomes?.[0]?.outcome, 'skeleton: time_budget');
+}
+
 console.log(`ingest schema: ${optionalEdits.length} optional fields accepted when empty; required fields that still reject: ${requiredRejects.join(', ')}`);

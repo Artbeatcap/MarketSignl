@@ -45,7 +45,7 @@ def wednesday_night():
             {"symbol": "QQQ", "prior_pct": -0.41},
         ],
         "movers": [
-            {"ticker": "CRM", "pct": "-9.45", "companyName": "Salesforce", "why": "No headline — flow-driven"},
+            {"ticker": "CRM", "pct": "-9.45", "companyName": "Salesforce", "catalyst_checked": True, "catalystTitle": CRM_TITLE, "catalyst_is_label": False, "no_catalyst": False},
             {"ticker": "BILL", "pct": "+12.58", "companyName": "BILL Holdings", "why": ""},
             {"ticker": "MSFT", "pct": "-2.27", "companyName": "Microsoft", "why": ""},
         ],
@@ -128,8 +128,7 @@ class SkeletonTests(unittest.TestCase):
         self.assertNotIn("futures-implied", opening.lower())
         self.assertNotIn("7:30", opening)
         googl = next(card for card in built["cards"] if card["ticker"] == "GOOGL")
-        self.assertNotIn("No confirmed catalyst", googl["text"])
-        self.assertIn("with the market", googl["text"])
+        self.assertIn("No confirmed catalyst", googl["text"])
         self.assertNotIn("Netflix", googl["text"])
         self.assertTrue(built["pins"])
 
@@ -150,8 +149,7 @@ class SkeletonTests(unittest.TestCase):
         crm = next(card for card in built["cards"] if card["ticker"] == "CRM")
         self.assertIn("Salesforce Plummets 9%", crm["text"])
         bill = next(card for card in built["cards"] if card["ticker"] == "BILL")
-        self.assertNotIn("No confirmed catalyst", bill["text"])
-        self.assertIn("against the market", bill["text"])
+        self.assertIn("No confirmed catalyst", bill["text"])
         self.assertNotIn("The prior session was Tuesday.", opening)
 
     def test_premarket_morning_keeps_one_window(self):

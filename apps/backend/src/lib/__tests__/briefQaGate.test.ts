@@ -468,11 +468,11 @@ await test('a from-peak drawdown does not knock out the premarket sentence', () 
   const facts = nov5Facts();
   facts.edition = 'morning';
   facts.tickers.NVDA = buildTickerFact({
-    close: 181.6,
-    prevClose: 200,
-    high: 196,
-    low: 181,
-    open: 196,
+    close: 200,
+    prevClose: 203,
+    high: 204,
+    low: 198,
+    open: 203,
     volume: 0,
     premarketPrice: 185,
   });

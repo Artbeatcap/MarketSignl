@@ -21,6 +21,8 @@ CODE_WORDS = {
     "window_mismatch": "the sentence uses a time word from the other window",
     "ungrounded_cause": "the sentence gives a cause the facts do not contain",
     "literal_number": "the sentence contains a digit; use a placeholder",
+    "bare_placeholder": "a fact key is written without braces; write it as {{KEY}}",
+    "ticker_case": "an index ticker is not in capitals; write $SPY, $QQQ, $IWM",
     "long_sentence": "the sentence is over 35 words; shorten it",
     "banned_phrase": "the sentence uses a banned phrase",
     "unsupported_claim": "the fact check found a claim the facts do not support",

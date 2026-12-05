@@ -15,7 +15,20 @@ BANNED = re.compile(
 )
 CAUSE = re.compile(r"\b(because|driven by|due to|following)\b|\bafter\b|\bon\b", re.I)
 PRIOR_WORD = re.compile(r"\b(yesterday|closed|monday|tuesday|wednesday|thursday|friday)\b", re.I)
-PRE_WORD = re.compile(r"\b(this morning|premarket)\b", re.I)
+PRE_WORD = re.compile(
+    r"\b(this morning|pre-?market|futures|overnight|(?:at|into|toward) the open|(?:cautious|higher|lower|firm|weak|soft) open|"
+    r"open (?:higher|lower))\b",
+    re.I,
+)
+_FILLER = r"(\s+(?:(?:just|only|about|roughly|nearly|almost|around|by|a|mere)\s+){0,2})"
+SIGNED_AFTER_WORD = re.compile(
+    r"\b(down|fell|falling|dropped|dropping|off|lost|losing|declined|declining|slid|sliding|lower|shed|shedding|"
+    r"slipped|slipping|eased|easing|retreated|retreating|sank|sinking|tumbled|tumbling|plunged|plunging|gave up|giving up)"
+    + _FILLER + r"[-\u2212](?=\d)"
+    r"|\b(up|rose|rising|gained|gaining|added|adding|climbed|climbing|higher|jumped|jumping|rallied|rallying|surged|surging)"
+    + _FILLER + r"\+(?=\d)",
+    re.I,
+)
 PLACEHOLDER = re.compile(r"\{\{\s*([A-Za-z0-9_.]+)\s*\}\}")
 TICKER = re.compile(r"\$([A-Z]{1,5})\b")
 ALLCAPS = re.compile(r"\b[A-Z]{1,5}\b")
@@ -33,6 +46,11 @@ CLOSED_VALUE = re.compile(
     re.I,
 )
 NOT_TICKERS = {"AM", "PM", "ET", "US", "OK", "AI"}
+# "edging down SPY.prior_pct": a fact key the model wrote without braces, which _fill never replaces.
+BARE_KEY = re.compile(
+    r"(?<![{\w$])(?:[A-Z]{1,6}|lead|sectors|weekday|calendar|contributors|headlines)\.(?:[a-z][a-z_]*[a-z]|[SR]\d)\b"
+)
+INDEX_CASE = re.compile(r"(?<![$\w])(spy|qqq|iwm|dia)(?!\w)", re.I)
 
 Model = Callable[[str], str]
 PER_SLOT_S = 20.0
@@ -43,7 +61,8 @@ def _fill(text: str, values: Dict[str, str]) -> str:
     def repl(match: re.Match) -> str:
         return str(values.get(match.group(1), match.group(0)))
 
-    return PLACEHOLDER.sub(repl, text)
+    filled = PLACEHOLDER.sub(repl, text)
+    return SIGNED_AFTER_WORD.sub(lambda m: (m.group(1) or m.group(3)) + (m.group(2) or m.group(4)), filled)
 
 
 def _problems(text: str, slot: Dict[str, Any]) -> List[str]:
@@ -57,6 +76,10 @@ def _problems(text: str, slot: Dict[str, Any]) -> List[str]:
     visible = PLACEHOLDER.sub("", text)
     if re.search(r"\d", visible):
         codes.append("literal_number")
+    if BARE_KEY.search(visible):
+        codes.append("bare_placeholder")
+    if any(match.group(1) != match.group(1).upper() for match in INDEX_CASE.finditer(visible)):
+        codes.append("ticker_case")
     for ticker in TICKER.findall(text):
         if ticker not in allowed:
             codes.append("unknown_ticker")

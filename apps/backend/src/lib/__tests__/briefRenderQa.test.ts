@@ -15,7 +15,6 @@ import {
   rangeWithoutNumber,
   repairOpening,
   renderQa,
-  runStatus,
   saveBriefRun,
   selectTopStory,
   tapeDecision,
@@ -172,7 +171,7 @@ await test('any repair is fixed, never pass', () => {
       movers: [],
       levels: {},
       catalyst_bullets: [],
-      headlines: [{ headline: RESIGNATION, summary: '', url: 'https://example.com/resigns', publishedUtc: '2026-11-12T14:12:00Z' }],
+      headlines: [{ headline: RESIGNATION, summary: '', url: 'https://example.com/resigns' }],
       sections: {
         opening_bias: '$AVGO is the story this morning.',
         session_setup_html: '',
@@ -257,7 +256,7 @@ await test('the send route itself repairs Friday before anything is mailed', asy
   delete process.env.ALERT_WEBHOOK_URL;
   const route = await import('../../routes/dailyBrief.js');
   for (const code of ['top_story_missing', 'level_not_in_set', 'facts_not_pinned', 'truncated_text', 'iso_date', 'card_ticker_mismatch']) {
-    assert.ok(route.ROUTE_CHECKS.includes(code), code);
+    assert.ok((route.ROUTE_CHECKS as readonly string[]).includes(code), code);
   }
   process.env.CRON_SECRET = 'test-cron';
   const mailed: string[] = [];
@@ -384,6 +383,26 @@ await test('a fresh render does not cut a summary mid-word or print an ISO date'
   assert.equal(html.includes('mid wo'), false);
   assert.match(html, /Mon, Nov 16/);
   assert.ok(html.includes('Huang resigned on Thursday.'));
+});
+
+await test('a mover row keeps the no-catalyst sentence', () => {
+  const html = renderDailyBriefEmail({
+    content: {
+      schema_version: 1,
+      date_label: 'Friday, December 4, 2026',
+      generated_at: '2026-12-04T12:31:00Z',
+      data_stale: false,
+      tape: [{ symbol: 'SPY', price: '$740.12', pct: 0.1 }],
+      sectors: [],
+      movers: [{ ticker: 'ASST', pct: '-19.88%', dir: 'down', why: '$ASST fell 19.88% Thursday. No confirmed catalyst in our feed.' }],
+      levels: {},
+      catalyst_bullets: [],
+      headlines: [],
+      sections: { opening_bias: 'The open is set.', session_setup_html: '', key_level_note: '', todays_watch_html: '', biggest_risk: '', signoff: '' },
+    },
+    unsubscribeUrl: 'https://api.chartsignl.com/unsub',
+  });
+  assert.ok(visibleBriefText(html).includes('fell 19.88% Thursday. No confirmed catalyst in our feed.'));
 });
 
 await test('calendarLabel formats a leading ISO date and never returns one', () => {
@@ -520,6 +539,165 @@ await test('an ISO date injected into the final HTML still blocks and the alert 
     console.warn = originalWarn;
     route.setDailyBriefSendHooksForTests(null);
   }
+});
+
+await test('a skeleton artifact still goes through the draft gate', async () => {
+  process.env.SUPABASE_URL ||= 'https://example.supabase.co';
+  process.env.SUPABASE_SERVICE_ROLE_KEY ||= 'test-service-role-key';
+  process.env.SENDGRID_API_KEY ||= 'SG.test-key';
+  delete process.env.SLACK_BOT_TOKEN;
+  delete process.env.ALERT_WEBHOOK_URL;
+  const route = await import('../../routes/dailyBrief.js');
+  const morning = easternMorning();
+  let prepared = 0;
+  const warnings: string[] = [];
+  const originalWarn = console.warn;
+  console.warn = (...args: unknown[]) => {
+    warnings.push(args.map(String).join(' '));
+  };
+  const outcomes = [
+    { section: 'opening', outcome: 'model' },
+    { section: 'watch', outcome: 'skeleton: time_budget' },
+  ];
+  route.setDailyBriefSendHooksForTests({
+    loadArtifact: async () => ({
+      id: 'art',
+      date_label: morning.label,
+      generated_at: morning.iso,
+      received_at: morning.iso,
+      data_stale: false,
+      artifact: {
+        schema_version: 1,
+        date_label: morning.label,
+        generated_at: '7:30 AM ET',
+        data_stale: false,
+        assembly: 'skeleton',
+        section_outcomes: outcomes,
+        tape: [{ symbol: 'SPY', price: '$757.12', pct: -0.2 }],
+        sectors: [],
+        movers: [],
+        levels: {},
+        catalyst_bullets: [],
+        headlines: [],
+        sections: {
+          opening_bias: 'The open is set.',
+          session_setup_html: '',
+          key_level_note: '',
+          todays_watch_html: '<p>Housing starts today.</p>',
+          biggest_risk: 'Support is close.',
+          signoff: '',
+        },
+      },
+    }),
+    prepare: async ({ content }) => {
+      prepared += 1;
+      return { content, gradedLines: [], qa: { status: 'pass', fixes: 0, blocks: 0, warns: 0, blockCodes: [] } };
+    },
+    loadWeekAhead: async () => ({ rows: [] }),
+    writeBriefRun: async () => {},
+  });
+  try {
+    const response = await route.internalDailyBriefRoute.request('/send?dryRun=1', {
+      method: 'POST',
+      headers: { 'x-cron-secret': 'test-cron' },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(prepared, 1);
+    const pass = warnings.find((line) => line.includes('BRIEF PARTIAL'));
+    assert.ok(pass, warnings.join('\n'));
+    assert.match(pass, /BRIEF PARTIAL 1\/2: watch skeleton time_budget/);
+    assert.equal(warnings.some((line) => line.includes('BRIEF pass')), false);
+  } finally {
+    console.warn = originalWarn;
+    route.setDailyBriefSendHooksForTests(null);
+  }
+});
+
+await test('a full brief posts the full pass line', async () => {
+  process.env.SENDGRID_API_KEY ||= 'SG.test-key';
+  delete process.env.SLACK_BOT_TOKEN;
+  delete process.env.ALERT_WEBHOOK_URL;
+  const route = await import('../../routes/dailyBrief.js');
+  const morning = easternMorning();
+  const warnings: string[] = [];
+  const originalWarn = console.warn;
+  console.warn = (...args: unknown[]) => {
+    warnings.push(args.map(String).join(' '));
+  };
+  const outcomes = [
+    { section: 'opening', outcome: 'model' },
+    { section: 'watch', outcome: 'model after repair' },
+  ];
+  route.setDailyBriefSendHooksForTests({
+    loadArtifact: async () => ({
+      id: 'art',
+      date_label: morning.label,
+      generated_at: morning.iso,
+      received_at: morning.iso,
+      data_stale: false,
+      artifact: {
+        schema_version: 1,
+        date_label: morning.label,
+        generated_at: '7:30 AM ET',
+        data_stale: false,
+        assembly: 'full',
+        section_outcomes: outcomes,
+        tape: [{ symbol: 'SPY', price: '$757.12', pct: -0.2 }],
+        sectors: [],
+        movers: [],
+        levels: {},
+        catalyst_bullets: [],
+        headlines: [],
+        sections: {
+          opening_bias: 'The open is set.',
+          session_setup_html: '<p>One.</p><p>Two.</p>',
+          key_level_note: 'The line is set.',
+          todays_watch_html: '<p>Housing starts today.</p>',
+          biggest_risk: 'Support is close.',
+          signoff: '',
+        },
+      },
+    }),
+    prepare: async ({ content }) => ({ content, gradedLines: [], qa: { status: 'pass', fixes: 0, blocks: 0, warns: 0, blockCodes: [] } }),
+    loadWeekAhead: async () => ({ rows: [] }),
+    writeBriefRun: async () => {},
+  });
+  try {
+    const response = await route.internalDailyBriefRoute.request('/send?dryRun=1', {
+      method: 'POST',
+      headers: { 'x-cron-secret': 'test-cron' },
+    });
+    assert.equal(response.status, 200);
+    const pass = warnings.find((line) => line.includes('BRIEF pass ('));
+    assert.match(pass || '', /BRIEF pass \(full 2\/2\)/);
+  } finally {
+    console.warn = originalWarn;
+    route.setDailyBriefSendHooksForTests(null);
+  }
+});
+
+await test('a partial pass line names each skeleton section once', async () => {
+  const route = await import('../../routes/dailyBrief.js');
+  const line = route.briefPassLine({
+    section_outcomes: [
+      { section: 'opening', outcome: 'model' },
+      { section: 'setup', outcome: 'skeleton' },
+      { section: 'risk', outcome: 'skeleton: window_mismatch' },
+    ],
+  });
+  assert.equal(line, 'BRIEF PARTIAL 1/3: setup skeleton, risk skeleton window_mismatch');
+});
+
+await test('a brief with no model prose is partial and never says skeleton twice', async () => {
+  const route = await import('../../routes/dailyBrief.js');
+  const rows = Array.from({ length: 28 }, (_, index) => ({
+    section: index === 0 ? 'opening' : `slot${index}`,
+    outcome: index === 0 ? 'skeleton: skeleton' : index === 1 ? 'skeleton (model dropped: digit)' : 'skeleton',
+  }));
+  const line = route.briefPassLine({ section_outcomes: rows });
+  assert.ok(line.startsWith('BRIEF PARTIAL 0/28: opening skeleton, slot1 skeleton model dropped: digit, slot2 skeleton'), line);
+  assert.equal(/skeleton skeleton/.test(line), false);
+  assert.equal(line.includes('pass'), false);
 });
 
 console.log(`\n${passed} render-qa tests passed`);
