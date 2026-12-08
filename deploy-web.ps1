@@ -215,6 +215,28 @@ if ($useTarFallback -or -not $rsyncAvailable) {
     }
 }
 
+function Assert-ChartSignlWebPage([string]$Url) {
+    try {
+        $response = Invoke-WebRequest -Uri $Url -Method Get -MaximumRedirection 5 -UseBasicParsing
+        if ($response.StatusCode -ne 200) {
+            Write-Host "FAIL $($response.StatusCode) $Url" -ForegroundColor Red
+            exit 1
+        }
+        Write-Host "200 $Url" -ForegroundColor Green
+    } catch {
+        $status = $_.Exception.Response.StatusCode.value__
+        if (-not $status) { $status = 'error' }
+        Write-Host "FAIL $status $Url" -ForegroundColor Red
+        exit 1
+    }
+}
+
+Write-Host "Checking live pages..." -ForegroundColor Yellow
+$ProgressPreference = 'SilentlyContinue'
+foreach ($path in @('/open-app', '/analyze', '/brief', '/home')) {
+    Assert-ChartSignlWebPage "https://www.chartsignl.com$path"
+}
+
 Write-Host "✅ Web app deployed successfully" -ForegroundColor Green
 Write-Host ""
 

@@ -6,6 +6,7 @@ import { getUserFromToken, supabaseAdmin } from '../lib/supabase.js';
 import { saveArtifact, getLatestArtifact } from '../services/dailyBrief/store.js';
 import { checkArtifactFreshness } from '../services/dailyBrief/freshness.js';
 import { postDailyBriefAlert } from '../services/dailyBrief/alert.js';
+import { assertBriefLinksLive, BriefLinkCheckError } from '../services/briefShared/linkCheck.js';
 import { parseDailyContent } from '../services/dailyBrief/validate.js';
 import { sanitizeAiField, sanitizeDailySections } from '../lib/briefSanitize.js';
 import { filterMoversByType } from '../lib/tickerMeta.js';
@@ -61,6 +62,8 @@ type SendHooks = {
   loadWeekAhead?: () => Promise<{ rows: Awaited<ReturnType<typeof loadWeekAhead>>['rows'] }>;
   loadDrivers?: () => Promise<Array<{ ticker: string; changePct: number; weightPct?: number }>>;
   now?: () => number;
+  /** Test stand-in for the live href check. Production always GETs the rendered links. */
+  checkLinks?: (html: string) => Promise<void>;
 };
 
 let sendHooks: SendHooks | null = null;
@@ -270,6 +273,18 @@ internalDailyBriefRoute.post('/send', async (c) => {
       preheader: buildPreheader(content),
       qa: { ...prepared.qa, status: renderStatus, renderCodes },
     });
+  }
+
+  try {
+    if (sendHooks?.checkLinks) await sendHooks.checkLinks(html);
+    else await assertBriefLinksLive(html, { alert: postDailyBriefAlert });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (!(err instanceof BriefLinkCheckError)) {
+      console.error(`[daily-brief] BRIEF LINK CHECK FAILED ${message}`);
+      await postDailyBriefAlert(`BRIEF LINK CHECK FAILED ${message}`);
+    }
+    return c.json({ success: false, error: message }, 502);
   }
 
   if (testEmail) {

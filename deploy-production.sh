@@ -148,6 +148,25 @@ if [ $? -ne 0 ]; then
   echo -e "${YELLOW}⚠️  Warning: Failed to set permissions, but files were deployed${NC}"
 fi
 
+echo "Checking live pages..."
+smoke_page() {
+  local url="$1"
+  local code
+  code=$(curl -sS -L --max-redirs 5 --max-time 20 -o /dev/null -w "%{http_code}" "$url") || {
+    echo "FAIL error $url"
+    exit 1
+  }
+  if [ "$code" != "200" ]; then
+    echo "FAIL $code $url"
+    exit 1
+  fi
+  echo "200 $url"
+}
+smoke_page "https://www.chartsignl.com/open-app"
+smoke_page "https://www.chartsignl.com/analyze"
+smoke_page "https://www.chartsignl.com/brief"
+smoke_page "https://www.chartsignl.com/home"
+
 echo -e "${GREEN}✅ Web app deployed${NC}"
 echo ""
 
