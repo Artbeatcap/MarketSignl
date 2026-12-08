@@ -1139,19 +1139,32 @@ async function loadHolidayDates(): Promise<string[]> {
   }
 }
 
+/** Prefer `unknown_ticker [$50 billion → macroAmount]` when the message carries it. */
+function displayQaCode(issue: { code: string; message?: string }): string {
+  const message = issue.message ?? '';
+  if (message.startsWith(`${issue.code} [`)) {
+    const end = message.indexOf(']');
+    if (end > 0) return message.slice(0, end + 1);
+  }
+  return issue.code;
+}
+
 function summary(
   status: string,
   result?: { fixes: unknown[]; issues: { severity: string; code: string; field?: string; message?: string }[] }
 ): QaSummary {
   const blocks = (result?.issues ?? []).filter((issue) => issue.severity === 'block');
-  const blockCodes = [...new Set(blocks.map((issue) => issue.code))];
+  const blockCodes = [...new Set(blocks.map((issue) => displayQaCode(issue)))];
   return {
     status,
     fixes: result?.fixes.length ?? 0,
     blocks: blockCodes.length,
     warns: result?.issues.filter((issue) => issue.severity === 'warn').length ?? 0,
     blockCodes,
-    blockMessages: blocks.slice(0, 12).map((issue) => `${issue.field ?? '-'} ${issue.code}: ${(issue.message ?? '').slice(0, 300)}`),
+    blockMessages: blocks.slice(0, 12).map((issue) => {
+      const code = displayQaCode(issue);
+      return `${issue.field ?? '-'} ${code}: ${(issue.message ?? '').slice(0, 300)}`;
+    }),
   };
 }
 
