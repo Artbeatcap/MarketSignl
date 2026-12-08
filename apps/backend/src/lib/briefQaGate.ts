@@ -49,7 +49,25 @@ type Metric =
   | 'intradayLowPct'
   | 'intradayHighPct'
   | 'intradayEither'
-  | 'volume';
+  | 'volume'
+  /** "$50 billion" / "$2 trillion" — not a ticker price. */
+  | 'macroAmount'
+  /** A percent with no ticker on the line — deficit, revenue miss, etc. */
+  | 'macroPct';
+
+const MACRO_SCALE =
+  /^(?<scale>\s*(?:million|billion|trillion|mn|bn|tn|[MBT]))\b/i;
+const SCALE_NORM: Record<string, string> = {
+  million: 'million',
+  mn: 'million',
+  m: 'million',
+  billion: 'billion',
+  bn: 'billion',
+  b: 'billion',
+  trillion: 'trillion',
+  tn: 'trillion',
+  t: 'trillion',
+};
 
 const DOWN_WORD = /\b(down|fell|fall|falls|lost|lower|off|declined?|declines|dropped|drops?|slid|sank|tumbled|plunged)\b/i;
 const UP_WORD = /\b(up|rose|rise|rises|gained?|gains|higher|rallied|rally|climbed|added|jumped|bounced)\b/i;
@@ -141,6 +159,12 @@ export interface BriefHeadline {
   publishedAt?: string;
   /** Verbatim from our news feed: a source, so its numbers are not checked as model prose. */
   source?: 'feed';
+  /**
+   * Optional feed original for macro-number grounding. When set, headline fields
+   * check scaled amounts and orphan percents against this text. When absent, the
+   * gate uses headline + summary when present, otherwise warns macro_number_unchecked.
+   */
+  sourceText?: string;
 }
 
 export interface BriefDraft {
@@ -709,8 +733,9 @@ function salvageField(
 ): { kept: boolean; text: string; keptCount: number; total: number; fixes: QaFix[]; issues: QaIssue[] } {
   const sentences = splitSentences(original);
   const grounded = !field.startsWith('headline');
+  // Headlines stay available for macro-number grounding even when cause-grounding is off.
   const verdicts = sentences.map((sentence) =>
-    judgeSentence(sentence, field, facts, holidays, dupeKeys, grounded ? headlines : null)
+    judgeSentence(sentence, field, facts, holidays, dupeKeys, headlines, grounded)
   );
   if (!verdicts.some((verdict) => verdict.grounding === 'cited' && !verdict.remove)) {
     for (const verdict of verdicts) {
@@ -736,7 +761,7 @@ function salvageField(
       if (!verdict.remove) continue;
       for (const reason of verdict.reasons) {
         issues.push({
-          code: reason.startsWith('depends') ? 'removed_sentence' : reason,
+          code: baseQaCode(reason),
           severity: 'block',
           field,
           message: `${reason}: ${verdict.original}`,
@@ -748,6 +773,14 @@ function salvageField(
   const fixes: QaFix[] = [];
   const issues: QaIssue[] = [];
   for (const verdict of verdicts) {
+    for (const warn of verdict.warns) {
+      issues.push({
+        code: warn.code,
+        severity: 'warn',
+        field,
+        message: warn.message,
+      });
+    }
     if (!verdict.remove) {
       fixes.push(...verdict.fixes);
       continue;
@@ -779,21 +812,37 @@ function judgeSentence(
   facts: BriefFacts,
   holidays: string[],
   dupeKeys: Set<string>,
-  headlines: BriefHeadline[] | null
-): { original: string; text: string; remove: boolean; reasons: string[]; fixes: QaFix[]; grounding: Grounding } {
+  headlines: BriefHeadline[],
+  grounded: boolean
+): {
+  original: string;
+  text: string;
+  remove: boolean;
+  reasons: string[];
+  warns: Array<{ code: string; message: string }>;
+  fixes: QaFix[];
+  grounding: Grounding;
+} {
   const reasons: string[] = [];
+  const warns: Array<{ code: string; message: string }> = [];
   if (isExampleSentence(sentence)) reasons.push('example_leak');
-  const grounding = headlines ? groundSentence(sentence, headlines) : null;
+  const grounding = grounded ? groundSentence(sentence, headlines) : null;
   if (grounding === 'ungrounded') reasons.push('ungrounded_cause');
   const claims = collectClaims(sentence, facts);
   const reps: Array<{ start: number; end: number; next: string }> = [];
   for (const claim of claims) {
-    const problem = claimProblem(claim, sentence, facts, dupeKeys);
+    const problem = claimProblem(claim, sentence, facts, dupeKeys, field, headlines);
+    if (problem?.severity === 'warn') {
+      warns.push({ code: problem.code, message: problem.message });
+      continue;
+    }
     if (problem) {
-      reasons.push(problem);
+      // Display form carries the number → metric; baseQaCode strips it for issue.code.
+      reasons.push(problem.display);
       continue;
     }
     if (!claim.ticker || claim.approx) continue;
+    if (claim.metric === 'macroAmount' || claim.metric === 'macroPct') continue;
     const fact = facts.tickers[claim.ticker];
     if (!fact) continue;
     const target = targetFor(claim, fact, facts, sentence);
@@ -807,7 +856,15 @@ function judgeSentence(
   if (sectorProblem(sentence, facts)) reasons.push('sector_mismatch');
   const uniqueReasons = [...new Set(reasons)];
   if (uniqueReasons.length) {
-    return { original: sentence, text: sentence, remove: true, reasons: uniqueReasons, fixes: [], grounding };
+    return {
+      original: sentence,
+      text: sentence,
+      remove: true,
+      reasons: uniqueReasons,
+      warns,
+      fixes: [],
+      grounding,
+    };
   }
   const text = applyReplacements(sentence, reps);
   return {
@@ -815,6 +872,7 @@ function judgeSentence(
     text,
     remove: false,
     reasons: [],
+    warns,
     fixes: text === sentence ? [] : lineFixes(field, sentence, text),
     grounding,
   };
@@ -918,23 +976,166 @@ export function stripHeadlineTags(text: string): string {
   return text.replace(HEADLINE_TAG, '');
 }
 
-function claimProblem(claim: Claim, sentence: string, facts: BriefFacts, dupeKeys: Set<string>): string | null {
-  if (!claim.ticker) return 'unknown_ticker';
+function claimLabel(claim: Claim): string {
+  return `${claim.raw.trim()} → ${claim.metric}`;
+}
+
+/** Slack/code display: `unknown_ticker [$50 billion → macroAmount]`. */
+function claimCode(code: string, claim: Claim): string {
+  return `${code} [${claimLabel(claim)}]`;
+}
+
+/** Strip the `[raw → metric]` suffix so issue.code stays the stable QA code. */
+function baseQaCode(reason: string): string {
+  if (reason.startsWith('depends')) return 'removed_sentence';
+  const bracket = reason.indexOf(' [');
+  return bracket === -1 ? reason : reason.slice(0, bracket);
+}
+
+type ClaimProblem = { code: string; display: string; severity: 'block' | 'warn'; message: string };
+
+function claimProblem(
+  claim: Claim,
+  sentence: string,
+  facts: BriefFacts,
+  dupeKeys: Set<string>,
+  field: string,
+  headlines: BriefHeadline[]
+): ClaimProblem | null {
+  if (claim.metric === 'macroAmount' || claim.metric === 'macroPct') {
+    return macroClaimProblem(claim, sentence, field, headlines);
+  }
+  if (!claim.ticker) {
+    const display = claimCode('unknown_ticker', claim);
+    return { code: 'unknown_ticker', display, severity: 'block', message: `${display}: ${sentence}` };
+  }
   const fact = facts.tickers[claim.ticker];
-  if (!fact) return 'not_in_facts';
+  if (!fact) {
+    const display = claimCode('not_in_facts', claim);
+    return { code: 'not_in_facts', display, severity: 'block', message: `${display}: ${sentence}` };
+  }
   const target = targetFor(claim, fact, facts, sentence);
   const tol = claimTolerance(claim);
   if (claim.metric.startsWith('intraday') && !fact.intraday && (target == null || claim.metric !== 'intradayEither')) {
-    return 'no_intraday_data';
+    const display = claimCode('no_intraday_data', claim);
+    return { code: 'no_intraday_data', display, severity: 'block', message: `${display}: ${sentence}` };
   }
   if (dupeKeys.has(`${claim.ticker}|${claim.metric}`) && (target == null || apart(claim.value, target, tol))) {
-    return 'duplicate_metric';
+    const display = claimCode('duplicate_metric', claim);
+    return { code: 'duplicate_metric', display, severity: 'block', message: `${display}: ${sentence}` };
   }
-  if (target == null) return 'not_in_facts';
+  if (target == null) {
+    // Morning week moves with no weekly row: accept only when the number is in source text.
+    if (claim.metric === 'weekPct' && facts.edition === 'morning') {
+      return macroClaimProblem(claim, sentence, field, headlines);
+    }
+    const display = claimCode('not_in_facts', claim);
+    return { code: 'not_in_facts', display, severity: 'block', message: `${display}: ${sentence}` };
+  }
   if (!apart(claim.value, target, tol)) return null;
-  if (claim.approx) return apart(claim.value, target, APPROX_TOL) ? 'not_in_facts' : null;
-  if (claim.metric.startsWith('intraday')) return 'not_in_facts';
+  if (claim.approx) {
+    if (!apart(claim.value, target, APPROX_TOL)) return null;
+    const display = claimCode('not_in_facts', claim);
+    return { code: 'not_in_facts', display, severity: 'block', message: `${display}: ${sentence}` };
+  }
+  if (claim.metric.startsWith('intraday')) {
+    const display = claimCode('not_in_facts', claim);
+    return { code: 'not_in_facts', display, severity: 'block', message: `${display}: ${sentence}` };
+  }
   return null;
+}
+
+function macroClaimProblem(
+  claim: Claim,
+  sentence: string,
+  field: string,
+  headlines: BriefHeadline[]
+): ClaimProblem | null {
+  const sources = macroSourceTexts(field, sentence, headlines);
+  if (sources.kind === 'missing') {
+    const display = claimCode('macro_number_unchecked', claim);
+    return {
+      code: 'macro_number_unchecked',
+      display,
+      severity: 'warn',
+      message: `${display}: ${sentence}`,
+    };
+  }
+  if (sources.texts.some((text) => sourceHasMacro(text, claim))) return null;
+  const display = claimCode('not_in_facts', claim);
+  return { code: 'not_in_facts', display, severity: 'block', message: `${display}: ${sentence}` };
+}
+
+function macroSourceTexts(
+  field: string,
+  sentence: string,
+  headlines: BriefHeadline[]
+): { kind: 'ok' | 'missing'; texts: string[] } {
+  const headlineField = /^(headline|headline_summary):(\d+)$/.exec(field);
+  if (headlineField) {
+    const item = headlines[Number(headlineField[2])];
+    if (!item) return { kind: 'missing', texts: [] };
+    // Headline fields need an explicit feed original; the model text is not its own source.
+    const text = feedSourceText(item);
+    if (text == null) return { kind: 'missing', texts: [] };
+    return { kind: 'ok', texts: [text] };
+  }
+  if (!headlines.length) return { kind: 'missing', texts: [] };
+  const tags = [...sentence.matchAll(HEADLINE_TAG)].map((match) => Number(match[1]));
+  const candidates = tags.length ? tags.map((tag) => headlines[tag - 1]) : headlines;
+  if (!candidates.length || candidates.some((item) => !item)) return { kind: 'missing', texts: [] };
+  const texts = candidates.map(narrativeSourceText).filter((text): text is string => text != null);
+  if (!texts.length) return { kind: 'missing', texts: [] };
+  return { kind: 'ok', texts };
+}
+
+/** Feed original for grounding model headline/summary fields. */
+function feedSourceText(item: BriefHeadline): string | null {
+  if (typeof item.sourceText === 'string') {
+    return item.sourceText.trim() ? item.sourceText : null;
+  }
+  return null;
+}
+
+/** Narrative citations ground against the headline package the gate already has. */
+function narrativeSourceText(item: BriefHeadline): string | null {
+  const feed = feedSourceText(item);
+  if (feed) return feed;
+  const text = `${item.headline ?? ''} ${item.summary ?? ''}`.trim();
+  return text || null;
+}
+
+function sourceHasMacro(source: string, claim: Claim): boolean {
+  if (claim.metric === 'macroAmount') {
+    const key = macroAmountKey(claim.raw);
+    if (!key) return false;
+    for (const match of source.matchAll(
+      /\$?\s*(\d{1,5}(?:,\d{3})*(?:\.\d+)?)\s*(million|billion|trillion|mn|bn|tn|[mbt])\b/gi
+    )) {
+      if (macroAmountKey(match[0]) === key) return true;
+    }
+    return false;
+  }
+  if (claim.metric !== 'macroPct' && claim.metric !== 'weekPct') return false;
+  const key = macroPctKey(claim.raw);
+  if (!key) return false;
+  for (const match of source.matchAll(/(\d{1,3}(?:\.\d{1,2})?)\s*%/g)) {
+    if (match[1] === key) return true;
+  }
+  return false;
+}
+
+function macroAmountKey(raw: string): string | null {
+  const match = /\$?\s*(\d{1,5}(?:,\d{3})*(?:\.\d+)?)\s*(million|billion|trillion|mn|bn|tn|[mbt])\b/i.exec(raw);
+  if (!match) return null;
+  const scale = SCALE_NORM[match[2].toLowerCase()];
+  if (!scale) return null;
+  return `${match[1].replace(/,/g, '')}:${scale}`;
+}
+
+function macroPctKey(raw: string): string | null {
+  const match = /(\d{1,3}(?:\.\d{1,2})?)\s*%/.exec(raw);
+  return match ? match[1] : null;
 }
 
 function splitSentences(text: string): string[] {
@@ -1157,11 +1358,12 @@ function collectClaims(text: string, facts: BriefFacts): Claim[] {
     const line = lineAt(text, start);
     const num = Number(match.groups?.num);
     if (!Number.isFinite(num)) continue;
+    const ticker = tickerAt(text, start);
     claims.push({
       start,
       end: start + match[0].length,
-      ticker: tickerAt(text, start),
-      metric: percentMetric(line, facts),
+      ticker,
+      metric: ticker ? percentMetric(line, facts) : 'macroPct',
       value: signed(match.groups?.sign, num, text, start),
       raw: match[0],
       approx: Boolean(match.groups?.approx),
@@ -1180,6 +1382,22 @@ function collectClaims(text: string, facts: BriefFacts): Claim[] {
     if (!Number.isFinite(magnitude)) continue;
     const value = signed(match.groups?.sign, magnitude, text, start);
     const paren = Boolean(match.groups?.open);
+    const after = text.slice(start + match[0].length);
+    const scaleMatch = MACRO_SCALE.exec(after);
+    if (scaleMatch?.groups?.scale) {
+      const raw = `${match[0]}${scaleMatch.groups.scale}`;
+      claims.push({
+        start,
+        end: start + raw.length,
+        ticker,
+        metric: 'macroAmount',
+        value,
+        raw,
+        approx: false,
+        paren,
+      });
+      continue;
+    }
     const metric = dollarMetric(line, paren, value, fact);
     if (!metric) continue;
     claims.push({
@@ -1247,7 +1465,7 @@ function percentMetric(line: string, facts: BriefFacts): Metric {
   if (kind === 'high') return 'intradayHighPct';
   if (kind === 'either') return 'intradayEither';
   if (facts.edition === 'morning' && /pre-?market|overnight/i.test(line)) return 'premarketPct';
-  if (facts.edition === 'weekly' && /\b(this week|on the week|for the week)\b/i.test(line)) return 'weekPct';
+  if (/\b(this week|on the week|for the week)\b/i.test(line)) return 'weekPct';
   return 'changePct';
 }
 
@@ -1296,7 +1514,11 @@ function targetFor(claim: Claim, fact: TickerFact, facts: BriefFacts, text: stri
     return null;
   }
   if (claim.metric === 'weekPct') {
-    return facts.weekly?.[claim.ticker ?? '']?.changePct ?? fact.changePct;
+    const weekly = facts.weekly?.[claim.ticker ?? '']?.changePct;
+    if (weekly != null) return weekly;
+    // Morning briefs have no weekly pack; do not fall back to the day move.
+    if (facts.edition === 'morning') return null;
+    return fact.changePct;
   }
   const line = lineAt(text, claim.start);
   if (facts.edition === 'morning' && /pre-?market|overnight/i.test(line) && fact.premarketPct != null) {
