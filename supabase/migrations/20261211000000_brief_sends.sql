@@ -1,6 +1,6 @@
--- One subscriber send per morning. claimed/sending/sent take the lock.
+-- One subscriber send per morning. claimed, sending, sent, and failed take the lock.
 -- To send a date again on purpose, set that row's status to 'void' by hand.
--- void, skipped, blocked, and failed are outside the unique index.
+-- void, skipped, and blocked are outside the unique index.
 create table if not exists public.brief_sends (
   id uuid primary key default gen_random_uuid(),
   as_of date not null,
@@ -25,7 +25,7 @@ create table if not exists public.brief_sends (
 
 create unique index if not exists brief_sends_one_active_per_day
   on public.brief_sends (as_of, edition)
-  where status in ('claimed', 'sending', 'sent');
+  where status in ('claimed', 'sending', 'sent', 'failed');
 
 alter table public.brief_sends enable row level security;
 revoke all on public.brief_sends from anon, authenticated;

@@ -15,6 +15,8 @@ import {
   insideMorningSendWindow,
   readTrigger,
   supabaseSendLedger,
+  type BriefSendInsert,
+  type BriefSendRow,
   type BriefSendTrigger,
   type SendLedger,
 } from '../services/dailyBrief/sendGuard.js';
@@ -127,6 +129,23 @@ function activeLedger(): SendLedger {
   }
   if (testLedger) return testLedger;
   return supabaseSendLedger;
+}
+
+class LedgerStop {
+  constructor(readonly response: Response) {}
+}
+
+function alreadyAttemptedLine(asOf: string, existing: BriefSendRow): string {
+  const when = formatEtTime(Date.parse(existing.createdAt));
+  const counts =
+    existing.sentCount == null || existing.failedCount == null || existing.recipientCount == null
+      ? 'counts unknown'
+      : `sent ${existing.sentCount} of ${existing.recipientCount}`;
+  return (
+    `BRIEF SEND REFUSED morning ${asOf}: already attempted at ${when} ` +
+    `(status ${existing.status}, ${counts}, trigger ${existing.trigger}). ` +
+    `Set that brief_sends row to void to send again.`
+  );
 }
 
 let publicDbOverride: ReturnType<typeof supabaseBriefDb> | null = null;
@@ -246,6 +265,32 @@ internalDailyBriefRoute.post('/send', async (c) => {
   const asOf = easternDay(clockMs);
   const ledger = activeLedger();
 
+  async function ledgerStep<T>(step: string, fn: () => Promise<T>): Promise<T | LedgerStop> {
+    try {
+      return await fn();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      await postDailyBriefAlert(
+        `BRIEF SEND LEDGER UNAVAILABLE morning ${asOf}: ${step}: ${message}. Nothing was emailed.`
+      );
+      return new LedgerStop(
+        c.json({ success: false, error: 'ledger_unavailable', skipped: true, step }, 503)
+      );
+    }
+  }
+
+  async function recordBlock(row: BriefSendInsert): Promise<void> {
+    try {
+      await ledger.claim(row);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error('[daily-brief] blocked-row write failed:', err);
+      await postDailyBriefAlert(
+        `BRIEF SEND LEDGER WRITE FAILED morning ${asOf}: could not record the block (${message}). A later run today may not see it.`
+      );
+    }
+  }
+
   if (!rehearsal && !force && !insideMorningSendWindow(clockMs)) {
     try {
       await ledger.claim(blankSend({
@@ -266,9 +311,10 @@ internalDailyBriefRoute.post('/send', async (c) => {
   }
 
   if (!rehearsal && !force) {
-    const earlier = await ledger.latest(asOf, 'morning', 'blocked');
-    if (earlier) {
-      const codes = earlier.qaCodes ?? [];
+    const earlierResult = await ledgerStep('blocked check', () => ledger.latest(asOf, 'morning', 'blocked'));
+    if (earlierResult instanceof LedgerStop) return earlierResult.response;
+    if (earlierResult) {
+      const codes = earlierResult.qaCodes ?? [];
       await postDailyBriefAlert(
         `BRIEF SEND REFUSED morning ${asOf}: blocked earlier today (${codes.join(', ') || 'none'})`
       );
@@ -311,22 +357,18 @@ internalDailyBriefRoute.post('/send', async (c) => {
   if (verdict.hold) {
     console.warn(`[daily-brief] Send held: ${verdict.codes.join(",")}`);
     if (!rehearsal) {
-      try {
-        await ledger.claim(blankSend({
-          asOf,
-          status: 'blocked',
-          trigger,
-          forced: force,
-          forceReason,
-          clock,
-          artifactId: stored!.id,
-          artifactGeneratedAt: stored!.generated_at,
-          qaStatus: 'blocked',
-          qaCodes: verdict.codes,
-        }));
-      } catch (err) {
-        console.error('[daily-brief] blocked-row write failed:', err);
-      }
+      await recordBlock(blankSend({
+        asOf,
+        status: 'blocked',
+        trigger,
+        forced: force,
+        forceReason,
+        clock,
+        artifactId: stored!.id,
+        artifactGeneratedAt: stored!.generated_at,
+        qaStatus: 'blocked',
+        qaCodes: verdict.codes,
+      }));
     }
     await postDailyBriefAlert(verdict.alert);
     return c.json({ success: false, error: "top story unexplained", skipped: true, held: true, codes: verdict.codes }, 409);
@@ -387,23 +429,19 @@ internalDailyBriefRoute.post('/send', async (c) => {
   // A blocked render does not go out, including a skeleton brief.
   if (!dryRun && !manualDry && renderStatus === 'blocked') {
     if (!testEmail) {
-      try {
-        await ledger.claim(blankSend({
-          asOf,
-          status: 'blocked',
-          trigger,
-          forced: force,
-          forceReason,
-          clock,
-          artifactId: stored!.id,
-          artifactGeneratedAt: stored!.generated_at,
-          qaStatus: 'blocked',
-          qaCodes: blockedCodes,
-          newsCount: prepared.qa.newsCount ?? null,
-        }));
-      } catch (err) {
-        console.error('[daily-brief] blocked-row write failed:', err);
-      }
+      await recordBlock(blankSend({
+        asOf,
+        status: 'blocked',
+        trigger,
+        forced: force,
+        forceReason,
+        clock,
+        artifactId: stored!.id,
+        artifactGeneratedAt: stored!.generated_at,
+        qaStatus: 'blocked',
+        qaCodes: blockedCodes,
+        newsCount: prepared.qa.newsCount ?? null,
+      }));
     }
     await postDailyBriefAlert(
       `${tag}BRIEF QA BLOCKED morning ${content.date_label}\ncodes: ${formatQaCodes(blockedCodes, renderCodes.isoDateSnippets)}` +
@@ -442,65 +480,62 @@ internalDailyBriefRoute.post('/send', async (c) => {
       .map((row) => `${row.section} ${row.outcome}`)
       .join(', ');
     if (!rehearsal) {
-      try {
-        await ledger.claim(blankSend({
-          asOf,
-          status: 'blocked',
-          trigger,
-          forced: force,
-          forceReason,
-          clock,
-          artifactId: stored!.id,
-          artifactGeneratedAt: stored!.generated_at,
-          qaStatus: 'blocked',
-          qaCodes: ['skeleton'],
-          newsCount: prepared.qa.newsCount ?? null,
-        }));
-      } catch (err) {
-        console.error('[daily-brief] blocked-row write failed:', err);
-      }
+      await recordBlock(blankSend({
+        asOf,
+        status: 'blocked',
+        trigger,
+        forced: force,
+        forceReason,
+        clock,
+        artifactId: stored!.id,
+        artifactGeneratedAt: stored!.generated_at,
+        qaStatus: 'blocked',
+        qaCodes: ['skeleton'],
+        newsCount: prepared.qa.newsCount ?? null,
+      }));
     }
     await postDailyBriefAlert(`BRIEF SKELETON ONLY ${storedContent.date_label}: ${reasons}`);
     return c.json({ success: false, error: 'skeleton only', skipped: true, held: true }, 409);
   }
-  await postDailyBriefAlert(`${tag}${briefPassLine(storedContent)}`);
-  // brief_runs holds real sends only; tests pass writeBriefRun to exercise the write.
-  if (!rehearsal || sendHooks?.writeBriefRun) {
-    await saveBriefRun({
-      asOf: content.date_label,
-      edition: 'morning',
-      payload: { content: outbound, qa: prepared.qa, render: renderCodes, repairs: guarded.repairs },
-      alert: async (subject, body) => postDailyBriefAlert(`${subject}\n${body}`),
-      write: sendHooks?.writeBriefRun,
-    });
-  }
+  const passLine = `${tag}${briefPassLine(storedContent)}`;
+  const saveRun = () => saveBriefRun({
+    asOf: content.date_label,
+    edition: 'morning',
+    payload: { content: outbound, qa: prepared.qa, render: renderCodes, repairs: guarded.repairs },
+    alert: async (subject, body) => postDailyBriefAlert(`${subject}\n${body}`),
+    write: sendHooks?.writeBriefRun,
+  });
 
-  if (dryRun || manualDry) {
-    await mkdir(resolve(__dirname, '../../tmp'), { recursive: true });
-    await writeFile(DRY_RUN_PATH, html, 'utf-8');
-    console.log(`[daily-brief] Dry run HTML written to ${DRY_RUN_PATH}`);
+  // Rehearsals keep this order and never claim.
+  if (rehearsal) {
+    await postDailyBriefAlert(passLine);
+    if (sendHooks?.writeBriefRun) await saveRun();
 
-    const body = {
-      success: true as const,
-      dryRun: true as const,
-      html,
-      htmlPath: DRY_RUN_PATH,
-      subject: buildSubject(content),
-      preheader: buildPreheader(content),
-      qa: { ...prepared.qa, status: renderStatus, renderCodes },
-    };
-    if (manualDry) {
-      await postDailyBriefAlert(
-        `BRIEF SEND DRY morning ${content.date_label}: a manual run was treated as a dry run`
-      );
-      return c.json({ ...body, reason: 'manual_test_run' });
+    if (dryRun || manualDry) {
+      await mkdir(resolve(__dirname, '../../tmp'), { recursive: true });
+      await writeFile(DRY_RUN_PATH, html, 'utf-8');
+      console.log(`[daily-brief] Dry run HTML written to ${DRY_RUN_PATH}`);
+
+      const body = {
+        success: true as const,
+        dryRun: true as const,
+        html,
+        htmlPath: DRY_RUN_PATH,
+        subject: buildSubject(content),
+        preheader: buildPreheader(content),
+        qa: { ...prepared.qa, status: renderStatus, renderCodes },
+      };
+      if (manualDry) {
+        await postDailyBriefAlert(
+          `BRIEF SEND DRY morning ${content.date_label}: a manual run was treated as a dry run`
+        );
+        return c.json({ ...body, reason: 'manual_test_run' });
+      }
+      return c.json(body);
     }
-    return c.json(body);
-  }
 
-  if (testEmail) {
     const sendTest = sendHooks?.sendTest ?? sendTestEmail;
-    const result = await sendTest(outbound, testEmail, calendar, prepared.gradedLines, guarded.tapeCaption);
+    const result = await sendTest(outbound, testEmail!, calendar, prepared.gradedLines, guarded.tapeCaption);
     if (!result.ok) {
       await postDailyBriefAlert(`Test send failed to ${testEmail}: ${result.error}`);
       return c.json({ success: false, error: result.error }, 500);
@@ -511,7 +546,7 @@ internalDailyBriefRoute.post('/send', async (c) => {
       testEmail,
       subject: buildSubject(content),
       preheader: outbound.preheader || buildPreheader(outbound),
-      slack: `${tag}${briefPassLine(storedContent)}`,
+      slack: passLine,
       repairs: guarded.repairs,
       qa: { ...prepared.qa, status: renderStatus, renderCodes },
       content: inline.artifact ? outbound : undefined,
@@ -519,10 +554,11 @@ internalDailyBriefRoute.post('/send', async (c) => {
     });
   }
 
-  // There is no resend override on this route. To send a date again on purpose,
-  // set that brief_sends row's status to 'void' in Supabase by hand. 'void' is
-  // outside the unique index, so a later claim can insert.
-  const claimed = await ledger.claim(blankSend({
+  // There is no resend override on this route. claimed, sending, sent, and
+  // failed all lock the day. To send that date again on purpose, set that
+  // brief_sends row's status to 'void' in Supabase by hand. void is outside
+  // the unique index, so a later claim can insert.
+  const claimedResult = await ledgerStep('claim', () => ledger.claim(blankSend({
     asOf,
     status: 'claimed',
     trigger,
@@ -534,58 +570,92 @@ internalDailyBriefRoute.post('/send', async (c) => {
     qaStatus: prepared.qa.status,
     qaCodes: blockedCodes,
     newsCount: prepared.qa.newsCount ?? null,
-  }));
-  if (!claimed.ok) {
-    const when = formatEtTime(Date.parse(claimed.existing.createdAt));
-    await postDailyBriefAlert(
-      `BRIEF SEND REFUSED morning ${content.date_label}: already sent at ${when} (trigger ${claimed.existing.trigger})`
+  })));
+  if (claimedResult instanceof LedgerStop) return claimedResult.response;
+  if (!claimedResult.ok) {
+    await postDailyBriefAlert(alreadyAttemptedLine(asOf, claimedResult.existing));
+    return c.json({ success: false, error: 'already_sent', skipped: true, asOf: claimedResult.existing.asOf }, 409);
+  }
+  const claimId = claimedResult.row.id;
+
+  let published: PublishResult;
+  let recipients: Awaited<ReturnType<typeof fetchRecipients>>;
+  try {
+    await postDailyBriefAlert(passLine);
+    await saveRun();
+    published = sendHooks?.publish
+      ? await sendHooks.publish(outbound)
+      : await publishGatedBrief(briefDb(), outbound);
+    recipients = await (sendHooks?.fetchRecipients ?? fetchRecipients)(supabaseAdmin);
+    if (recipients.length === 0) {
+      const skippedWrite = await ledgerStep('skipped', () => ledger.update(claimId, { status: 'skipped' }));
+      if (skippedWrite instanceof LedgerStop) return skippedWrite.response;
+      await postDailyBriefAlert('Send skipped: no opted-in verified recipients');
+      return c.json({ success: false, error: 'No recipients', skipped: true }, 409);
+    }
+    const sendingWrite = await ledgerStep('sending', () =>
+      ledger.update(claimId, { status: 'sending', recipientCount: recipients.length })
     );
-    return c.json({ success: false, error: 'already_sent', skipped: true, asOf: claimed.existing.asOf }, 409);
-  }
-  const claimId = claimed.row.id;
-
-  const published = sendHooks?.publish
-    ? await sendHooks.publish(outbound)
-    : await publishGatedBrief(briefDb(), outbound);
-
-  const recipients = await (sendHooks?.fetchRecipients ?? fetchRecipients)(supabaseAdmin);
-  if (recipients.length === 0) {
-    await ledger.update(claimId, { status: 'skipped' });
-    await postDailyBriefAlert('Send skipped: no opted-in verified recipients');
-    return c.json({ success: false, error: 'No recipients', skipped: true }, 409);
+    if (sendingWrite instanceof LedgerStop) return sendingWrite.response;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    const marked = await ledgerStep('mark failed', () => ledger.update(claimId, { status: 'failed' }));
+    if (marked instanceof LedgerStop) return marked.response;
+    await postDailyBriefAlert(
+      `BRIEF SEND ERROR morning ${asOf}: ${message}. Nothing was emailed. The row is failed and locks the day; set it to void to send again.`
+    );
+    return c.json({ success: false, error: 'send_error', skipped: true }, 500);
   }
 
-  await ledger.update(claimId, { status: 'sending', recipientCount: recipients.length });
   await postDailyBriefAlert(
     `BRIEF SENT morning ${content.date_label}: ${recipients.length} recipients, trigger ${trigger}, forced ${force ? 'yes' : 'no'}, artifact generated ${formatGeneratedEt(stored!.generated_at)}, api build ${briefApiBuild()}, qa ${prepared.qa.status} (${prepared.qa.fixes ?? 0} fixes)`
   );
 
   const sendBatch = sendHooks?.sendBatch ?? sendBatchInBackground;
   const mailedCalendar = guarded.calendar.length ? guarded.calendar : calendar;
+
+  async function recordDelivery(
+    patch: { status: 'sent' | 'failed'; recipientCount: number; sentCount: number; failedCount: number },
+    line: string,
+    counts: { sent: number; failed: number; total: number },
+  ): Promise<void> {
+    try {
+      await ledger.update(claimId, patch);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      await postDailyBriefAlert(
+        `BRIEF SEND LEDGER WRITE FAILED morning ${asOf}: emails went out (sent ${counts.sent}, failed ${counts.failed} of ${counts.total}) but the row could not be updated (${message}). The row still locks the day.`
+      );
+    }
+    await postDailyBriefAlert(line);
+  }
+
   const delivery = Promise.resolve(
     sendBatch(outbound, recipients, mailedCalendar, prepared.gradedLines, guarded.tapeCaption)
   ).then(async (raw) => {
     const counts = batchCounts(raw, recipients.length);
     if (counts.failed > 0) {
-      await ledger.update(claimId, {
-        status: 'failed',
-        recipientCount: counts.total,
-        sentCount: counts.sent,
-        failedCount: counts.failed,
-      });
-      await postDailyBriefAlert(
-        `BRIEF SEND FAILED morning ${content.date_label}: sent ${counts.sent}, failed ${counts.failed} of ${counts.total}`
+      await recordDelivery(
+        {
+          status: 'failed',
+          recipientCount: counts.total,
+          sentCount: counts.sent,
+          failedCount: counts.failed,
+        },
+        `BRIEF SEND FAILED morning ${content.date_label}: sent ${counts.sent}, failed ${counts.failed} of ${counts.total}`,
+        counts,
       );
       return;
     }
-    await ledger.update(claimId, {
-      status: 'sent',
-      recipientCount: counts.total,
-      sentCount: counts.sent,
-      failedCount: counts.failed,
-    });
-    await postDailyBriefAlert(
-      `BRIEF DELIVERED morning ${content.date_label}: sent ${counts.sent}, failed ${counts.failed} of ${counts.total}`
+    await recordDelivery(
+      {
+        status: 'sent',
+        recipientCount: counts.total,
+        sentCount: counts.sent,
+        failedCount: counts.failed,
+      },
+      `BRIEF DELIVERED morning ${content.date_label}: sent ${counts.sent}, failed ${counts.failed} of ${counts.total}`,
+      counts,
     );
   }, async (err) => {
     const message = err instanceof Error ? err.message : String(err);
@@ -593,7 +663,11 @@ internalDailyBriefRoute.post('/send', async (c) => {
     try {
       await ledger.update(claimId, { status: 'failed' });
     } catch (writeErr) {
+      const writeMessage = writeErr instanceof Error ? writeErr.message : String(writeErr);
       console.error('[daily-brief] failed-row write failed:', writeErr);
+      await postDailyBriefAlert(
+        `BRIEF SEND LEDGER WRITE FAILED morning ${asOf}: emails went out (counts unknown) but the row could not be updated (${writeMessage}). The row still locks the day.`
+      );
     }
     await postDailyBriefAlert(`BRIEF SEND FAILED morning ${content.date_label}: ${message}`);
   });

@@ -18,7 +18,9 @@ export type BriefSendStatus =
 
 export type BriefSendTrigger = 'production' | 'test' | 'unknown';
 
-const LOCKING = new Set<BriefSendStatus>(['claimed', 'sending', 'sent']);
+/** Statuses that occupy the one-row-per-day unique index. */
+export const LOCKING_STATUSES = ['claimed', 'sending', 'sent', 'failed'] as const;
+const LOCKING = new Set<BriefSendStatus>(LOCKING_STATUSES);
 
 export interface BriefSendRow {
   id: string;
@@ -244,7 +246,7 @@ async function lockingRow(asOf: string, edition: string): Promise<BriefSendRow |
     .select('*')
     .eq('as_of', asOf)
     .eq('edition', edition)
-    .in('status', ['claimed', 'sending', 'sent'])
+    .in('status', [...LOCKING_STATUSES])
     .order('created_at', { ascending: false })
     .limit(1)
     .maybeSingle();
