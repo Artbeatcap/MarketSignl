@@ -83,6 +83,8 @@ export interface QaSummary {
   blockCodes?: string[];
   /** "field code: sentence" for each block, so a held send names what it held on. */
   blockMessages?: string[];
+  /** Headlines loadRecentNews returned for this clock, so a later run can be compared. */
+  newsCount?: number;
 }
 
 export interface PreparedDaily {
@@ -392,6 +394,7 @@ async function runDaily(
   }
   const gradedLines = graded.levels.filter((level) => level.status !== 'open').map(priorCallLine);
   const qa = summary(resolved.status, resolved.result);
+  qa.newsCount = news.length;
   const catalystHold = assessCatalystHold(content as Parameters<typeof assessCatalystHold>[0]);
   if (catalystHold.codes.length) {
     qa.blockCodes = [...(qa.blockCodes ?? []), ...catalystHold.codes];

@@ -481,22 +481,22 @@ await test('an ISO date injected into the final HTML still blocks and the alert 
   delete process.env.SLACK_BOT_TOKEN;
   delete process.env.ALERT_WEBHOOK_URL;
   const route = await import('../../routes/dailyBrief.js');
-  const morning = easternMorning();
   const warnings: string[] = [];
   const originalWarn = console.warn;
   console.warn = (...args: unknown[]) => {
     warnings.push(args.map(String).join(' '));
   };
   route.setDailyBriefSendHooksForTests({
+    now: () => Date.parse('2026-12-10T13:45:00.000Z'),
     loadArtifact: async () => ({
       id: 'art',
-      date_label: morning.label,
-      generated_at: morning.iso,
-      received_at: morning.iso,
+      date_label: 'Thursday, December 10, 2026',
+      generated_at: '2026-12-10T12:34:00.000Z',
+      received_at: '2026-12-10T12:34:00.000Z',
       data_stale: false,
       artifact: {
         schema_version: 1,
-        date_label: morning.label,
+        date_label: 'Thursday, December 10, 2026',
         generated_at: '7:30 AM ET',
         data_stale: false,
         tape: [{ symbol: 'SPY', price: '$757.12', pct: -0.2 }],

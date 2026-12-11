@@ -22,6 +22,8 @@ for (const target of targets) {
     await import('../src/lib/__tests__/briefRenderQa.test.ts');
   } else if (target.includes('briefPush')) {
     await import('../src/services/dailyBrief/__tests__/briefPush.test.ts');
+  } else if (target.includes('dailyBriefSendGuard')) {
+    await import('../src/routes/__tests__/dailyBriefSendGuard.test.ts');
   } else {
     console.error(`Unknown backend test target: ${target}`);
     process.exit(1);

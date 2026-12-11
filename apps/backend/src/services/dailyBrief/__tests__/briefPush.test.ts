@@ -456,6 +456,11 @@ await test('receipt helper requests Expo in chunks of 300', async () => {
 });
 
 await test('/send dryRun and testEmail publish nothing, and the real send does not push', async () => {
+  process.env.SUPABASE_URL ||= 'https://example.supabase.co';
+  process.env.SUPABASE_SERVICE_ROLE_KEY ||= 'test-service-role-key';
+  process.env.SENDGRID_API_KEY ||= 'SG.test-key';
+  delete process.env.SLACK_BOT_TOKEN;
+  delete process.env.ALERT_WEBHOOK_URL;
   const route = await import('../../../routes/dailyBrief.js');
   const brief = content();
   const published: string[] = [];
@@ -467,13 +472,14 @@ await test('/send dryRun and testEmail publish nothing, and the real send does n
   process.env.CRON_SECRET = 'test-cron';
   process.env.BRIEF_PUSH_ENABLED = 'true';
   route.setDailyBriefSendHooksForTests({
+    now: () => Date.parse('2026-11-12T13:45:00.000Z'),
     loadArtifact: async () => ({
       id: 'art',
       date_label: brief.date_label,
-      generated_at: new Date().toISOString(),
+      generated_at: '2026-11-12T12:30:00.000Z',
       data_stale: false,
       artifact: brief,
-      received_at: new Date().toISOString(),
+      received_at: '2026-11-12T12:30:00.000Z',
     }),
     prepare: async () => ({
       content: brief,

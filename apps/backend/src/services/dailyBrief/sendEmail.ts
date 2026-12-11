@@ -140,7 +140,7 @@ export async function sendBatchInBackground(
   calendar?: CalendarRow[],
   priorLevels?: string[],
   tapeCaption?: string
-): Promise<void> {
+): Promise<{ sent: number; failed: number; total: number }> {
   let sent = 0;
   let failed = 0;
 
@@ -171,6 +171,7 @@ export async function sendBatchInBackground(
   console.log(
     `[daily-brief] Batch complete — sent: ${sent}, failed: ${failed}, total: ${recipients.length}`
   );
+  return { sent, failed, total: recipients.length };
 }
 
 export async function sendTestEmail(
